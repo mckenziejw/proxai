@@ -24,9 +24,20 @@ def _client_or_raise() -> httpx.AsyncClient:
         raise RuntimeError("upstream client not initialized")
     return _client
 
+def _build_kwargs(req: UpstreamRequest) -> dict:
+    """Return kwargs for httpx POST: either content= or json= depending on UpstreamRequest."""
+    if req.raw_body is not None:
+        headers = dict(req.headers)
+        # Ensure Content-Type is set for raw passthrough if not already present
+        ct_key = next((k for k in headers if k.lower() == "content-type"), None)
+        if ct_key is None:
+            headers["content-type"] = "application/json"
+        return {"headers": headers, "content": req.raw_body}
+    return {"headers": req.headers, "json": req.json_body}
+
 async def post(req: UpstreamRequest) -> httpx.Response:
     try:
-        return await _client_or_raise().post(req.url, headers=req.headers, json=req.json_body)
+        return await _client_or_raise().post(req.url, **_build_kwargs(req))
     except httpx.ConnectError as e:
         raise UpstreamError(502, str(e).encode(), error_code="upstream_unreachable") from e
     except httpx.TimeoutException as e:
@@ -36,7 +47,7 @@ async def post(req: UpstreamRequest) -> httpx.Response:
 async def stream(req: UpstreamRequest):
     c = _client_or_raise()
     try:
-        async with c.stream("POST", req.url, headers=req.headers, json=req.json_body) as resp:
+        async with c.stream("POST", req.url, **_build_kwargs(req)) as resp:
             yield resp
     except httpx.ConnectError as e:
         raise UpstreamError(502, str(e).encode(), error_code="upstream_unreachable") from e
