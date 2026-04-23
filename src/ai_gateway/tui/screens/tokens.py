@@ -55,8 +55,16 @@ class TokensScreen(Screen):
                 await self._refresh()
                 return
 
-    def action_edit(self) -> None:
-        self.notify("Edit not yet implemented")
+    async def action_edit(self) -> None:
+        row = self.table.cursor_row
+        if row is None: return
+        name = self.table.get_row_at(row)[0]
+        for t in await queries.list_tokens():
+            if t.name == name:
+                from ai_gateway.tui.screens.allowlist import AllowlistModal
+                await self.app.push_screen(AllowlistModal(t.id))
+                await self._refresh()
+                return
 
     def action_usage(self) -> None:
         self.notify("Usage screen not yet implemented")
