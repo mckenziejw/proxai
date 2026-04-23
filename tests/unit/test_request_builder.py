@@ -66,3 +66,18 @@ def test_missing_key_raises():
             incoming_headers={},
             azure_keys={},
         )
+
+# C2: extra stream_options keys must be preserved; include_usage forced True
+def test_openai_preserves_other_stream_options_keys():
+    req = build_upstream_request(
+        deployment=_dep("openai"),
+        body={
+            "model": "m",
+            "stream": True,
+            "stream_options": {"include_usage": False, "other_key": "x"},
+        },
+        path_tail="/chat/completions",
+        incoming_headers={},
+        azure_keys=KEYS,
+    )
+    assert req.json_body["stream_options"] == {"include_usage": True, "other_key": "x"}

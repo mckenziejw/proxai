@@ -39,7 +39,10 @@ def build_upstream_request(
     if deployment.provider == "openai":
         headers = _merged_headers(incoming_headers, {"api-key": key})
         if body.get("stream") is True:
-            body["stream_options"] = {"include_usage": True}
+            so = body.get("stream_options")
+            so = dict(so) if isinstance(so, dict) else {}
+            so["include_usage"] = True
+            body["stream_options"] = so
     elif deployment.provider == "anthropic":
         # Azure Foundry's Anthropic-native endpoint accepts x-api-key.
         headers = _merged_headers(incoming_headers, {
