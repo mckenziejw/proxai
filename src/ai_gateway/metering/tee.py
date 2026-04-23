@@ -1,16 +1,38 @@
 import asyncio
+import logging
 import time
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 import httpx
 from ai_gateway.metering.parsers import UsageParser
 from ai_gateway.metering.writer import UsageRowPayload, write_usage
+
+log = logging.getLogger(__name__)
 
 async def tee_stream(
     *, upstream_resp, parser: UsageParser,
     token_id: UUID | None, subject: str | None, session_id: str | None,
     provider: str, model_canonical: str, azure_deployment: str | None,
     started_monotonic: float, stream: bool,
+    upstream_ctx=None,
+    on_finish: Callable[[], Awaitable[None]] | None = None,
 ):
+    """Async generator that forwards raw bytes from *upstream_resp* to the
+    caller while feeding them to *parser* and writing a usage row on exit.
+
+    Parameters
+    ----------
+    upstream_ctx:
+        The ``_AsyncGeneratorContextManager`` returned by
+        ``upstream_client.stream(req)``.  When supplied, its ``__aexit__`` is
+        called in the ``finally`` block instead of ``upstream_resp.aclose()``,
+        which also closes the underlying connection-pool slot.  Pass ``None``
+        in unit tests that provide a ``FakeResp`` directly.
+    on_finish:
+        Optional async callback invoked *after* the connection is closed but
+        *before* ``write_usage``.  If it raises, the exception is logged and
+        swallowed so that the usage row is still written.
+    """
     status = 200
     error_code: str | None = None
     try:
@@ -28,7 +50,19 @@ async def tee_stream(
         error_code = error_code or "client_disconnect"
         raise
     finally:
-        await upstream_resp.aclose()
+        # Close the upstream connection/context manager.
+        if upstream_ctx is not None:
+            await upstream_ctx.__aexit__(None, None, None)
+        else:
+            await upstream_resp.aclose()
+
+        # Fire the on_finish callback (e.g. release concurrency slot + INFLIGHT).
+        if on_finish is not None:
+            try:
+                await on_finish()
+            except Exception:
+                log.exception("tee_stream on_finish raised; ignoring")
+
         await write_usage(UsageRowPayload(
             token_id=token_id, subject=subject, session_id=session_id,
             provider=provider, model_canonical=model_canonical,
