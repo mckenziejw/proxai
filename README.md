@@ -7,3 +7,19 @@ Proxies OpenAI and Anthropic API calls to Azure Foundry. See
 
     uv sync --all-extras
     uv run pytest
+
+## Deployment
+
+1. Install the package to `/opt/ai-gateway` with a venv (`uv sync` inside it).
+2. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
+3. Create `/etc/ai-gateway/gateway.env` with at least `GATEWAY_DB_URL`.
+4. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in Azure keys, `chmod 0600`.
+5. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
+
+## Runbook
+
+- **Rotate Azure key:** edit `/etc/ai-gateway/secrets.env`, `systemctl reload ai-gateway`.
+- **Revoke a student token:** `gateway-admin` → Tokens → `r`.
+- **Add a model:** TUI → `m` → `a`.
+- **Retire a model:** TUI → `m` → `t` (toggle active=false).
+- **Diagnose 429s:** TUI → `u` (Usage) → filter by subject → inspect `error_code`.

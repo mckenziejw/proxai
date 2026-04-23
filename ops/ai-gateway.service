@@ -1,0 +1,19 @@
+[Unit]
+Description=AI Gateway
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=gateway
+Group=gateway
+EnvironmentFile=/etc/ai-gateway/gateway.env
+EnvironmentFile=/etc/ai-gateway/secrets.env
+WorkingDirectory=/opt/ai-gateway
+ExecStartPre=/opt/ai-gateway/.venv/bin/alembic -c /opt/ai-gateway/alembic.ini upgrade head
+ExecStart=/opt/ai-gateway/.venv/bin/uvicorn ai_gateway.main:build_app --factory \
+    --host 0.0.0.0 --port 8080 --workers 4
+Restart=always
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
