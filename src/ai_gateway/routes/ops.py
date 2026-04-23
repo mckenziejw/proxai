@@ -1,3 +1,4 @@
+import json
 from fastapi import APIRouter, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import select, text
@@ -22,7 +23,7 @@ async def readyz():
                 return Response('{"status":"no active deployments"}', status_code=503, media_type="application/json")
             return {"status": "ready"}
     except Exception as e:
-        return Response(f'{{"status":"db_error","error":"{e}"}}', status_code=503, media_type="application/json")
+        return Response(json.dumps({"status": "db_error", "error": str(e)}), status_code=503, media_type="application/json")
 
 @router.get("/metrics")
 async def metrics():

@@ -1,3 +1,4 @@
+import json
 import pytest
 from fastapi.testclient import TestClient
 from ai_gateway.main import build_app
@@ -45,3 +46,17 @@ def test_metrics_includes_gateway_series(db_inited):
     text = r.text
     assert "gateway_requests_total" in text
     assert "gateway_upstream_latency_seconds" in text
+
+def test_readyz_db_error_returns_well_formed_json(monkeypatch):
+    """When the DB is unreachable /readyz must return 503 with valid JSON."""
+    from ai_gateway.db import session as db_sess
+    db_sess.init("postgresql+asyncpg://x:x@127.0.0.1:1/nope")
+    monkeypatch.setenv("GATEWAY_DB_URL", "postgresql+asyncpg://x:x@127.0.0.1:1/nope")
+    app = build_app()
+    with TestClient(app) as c:
+        r = c.get("/readyz")
+    assert r.status_code == 503
+    data = json.loads(r.text)
+    assert "status" in data
+    assert "error" in data
+    assert data["status"] == "db_error"
