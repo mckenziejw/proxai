@@ -38,3 +38,11 @@ async def db_inited(_engine):
     db_session.init(TEST_DB_URL)
     yield
     os.environ.pop("GATEWAY_DB_URL", None)
+
+import respx
+import pytest
+
+@pytest.fixture
+def mock_upstream():
+    with respx.mock(assert_all_called=False) as m:
+        yield m
