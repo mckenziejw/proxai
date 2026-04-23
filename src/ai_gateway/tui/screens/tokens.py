@@ -1,8 +1,11 @@
 from textual.app import ComposeResult
 from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Header, Static
+from textual.widgets import DataTable, Footer, Header, Static, Input, Button, Label
+from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
 from ai_gateway.tui import queries
+from ai_gateway.auth.tokens import generate_token, hash_token
+from uuid import uuid4
 
 class TokensScreen(Screen):
     BINDINGS = [
@@ -36,8 +39,8 @@ class TokensScreen(Screen):
             )
 
     async def action_add(self) -> None:
-        from ai_gateway.tui.screens.tokens import AddTokenModal  # (defined below in Task 26)
         await self.app.push_screen(AddTokenModal())
+        await self._refresh()
 
     async def action_revoke(self) -> None:
         row = self.table.cursor_row
@@ -59,3 +62,58 @@ class TokensScreen(Screen):
 
     def action_help(self) -> None:
         self.notify("Keys: a add, r revoke, e edit, u usage, q quit")
+
+
+class _RawTokenModal(Screen):
+    def __init__(self, raw: str):
+        super().__init__()
+        self.raw = raw
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Label("Token created. Copy it now — it won't be shown again."),
+            Static(self.raw, id="raw"),
+            Button("Close", id="close"),
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.app.pop_screen()
+
+
+class AddTokenModal(Screen):
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Label("New token"),
+            Input(placeholder="name", id="name"),
+            Input(placeholder="subject (e.g. student:alice)", id="subject"),
+            Input(placeholder="kind (student/dev/service)", id="kind", value="student"),
+            Input(placeholder="course (optional)", id="course"),
+            Input(placeholder="rpm", id="rpm", value="60"),
+            Input(placeholder="concurrency", id="conc", value="2"),
+            Horizontal(
+                Button("Create", id="create", variant="primary"),
+                Button("Cancel", id="cancel"),
+            ),
+        )
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.app.pop_screen(); return
+        name = self.query_one("#name", Input).value.strip()
+        subject = self.query_one("#subject", Input).value.strip()
+        kind = self.query_one("#kind", Input).value.strip() or "student"
+        course = self.query_one("#course", Input).value.strip() or None
+        rpm = int(self.query_one("#rpm", Input).value or "60")
+        conc = int(self.query_one("#conc", Input).value or "2")
+        if not name or not subject:
+            self.notify("name and subject are required"); return
+
+        raw = generate_token()
+        await queries.insert_token(
+            id=uuid4(), token_hash=hash_token(raw),
+            name=name, subject=subject, kind=kind, course=course,
+            rpm_limit=rpm, concurrency_limit=conc,
+        )
+        self.app.pop_screen()
+        await self.app.push_screen(_RawTokenModal(raw))
+        # caller screen will re-mount & refresh on next focus
