@@ -1,0 +1,46 @@
+import logging
+from dataclasses import asdict, dataclass
+from uuid import UUID
+from sqlalchemy import text
+from ai_gateway.db import UsageEvent
+from ai_gateway.db import session as db_session
+from ai_gateway.metering.snapshot import UsageSnapshot
+
+log = logging.getLogger(__name__)
+
+@dataclass
+class UsageRowPayload:
+    token_id: UUID | None
+    subject: str | None
+    session_id: str | None
+    provider: str
+    model_canonical: str
+    azure_deployment: str | None
+    status: int
+    stream: bool
+    usage: UsageSnapshot
+    latency_ms: int
+    error_code: str | None
+
+async def write_usage(p: UsageRowPayload, *, statement_timeout_ms: int = 2000) -> None:
+    try:
+        async with db_session.session() as s:
+            await s.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))
+            s.add(UsageEvent(
+                token_id=p.token_id, subject=p.subject, session_id=p.session_id,
+                provider=p.provider, model_canonical=p.model_canonical,
+                azure_deployment=p.azure_deployment, status=p.status, stream=p.stream,
+                input_tokens=p.usage.input_tokens, output_tokens=p.usage.output_tokens,
+                cache_read_tokens=p.usage.cache_read_tokens,
+                cache_write_tokens=p.usage.cache_write_tokens,
+                latency_ms=p.latency_ms, error_code=p.error_code,
+            ))
+            await s.commit()
+    except Exception as e:
+        log.error("metering write failed", extra={"payload": _safe_payload(p), "error": str(e)})
+
+def _safe_payload(p: UsageRowPayload) -> dict:
+    d = asdict(p)
+    if d["token_id"] is not None:
+        d["token_id"] = str(d["token_id"])
+    return d
