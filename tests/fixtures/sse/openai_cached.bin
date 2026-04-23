@@ -1,0 +1,6 @@
+data: {"id":"b","choices":[{"delta":{"content":"Hi"}}]}
+
+data: {"id":"b","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":80}}}
+
+data: [DONE]
+
