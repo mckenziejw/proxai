@@ -1,0 +1,78 @@
+from textual.app import ComposeResult
+from textual.screen import Screen
+from textual.widgets import DataTable, Header, Footer, Input, Button, Label
+from textual.containers import Vertical, Horizontal
+from textual.binding import Binding
+from sqlalchemy import select
+from ai_gateway.db import session as db_session
+from ai_gateway.db import ModelDeployment
+from ai_gateway.tui import queries
+
+class ModelsScreen(Screen):
+    BINDINGS = [
+        Binding("a", "add", "Add"),
+        Binding("t", "toggle_active", "Toggle active"),
+        Binding("q", "app.pop_screen", "Back"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        self.table = DataTable()
+        self.table.cursor_type = "row"
+        self.table.add_columns("Canonical", "Provider", "Base URL", "API version", "Key ref", "Active")
+        yield self.table
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        await self._refresh()
+
+    async def _refresh(self) -> None:
+        self.table.clear()
+        for m in await queries.list_models():
+            self.table.add_row(
+                m.canonical, m.provider, m.azure_base_url,
+                m.azure_api_version, m.azure_key_ref, "yes" if m.active else "no",
+            )
+
+    async def action_toggle_active(self) -> None:
+        row = self.table.cursor_row
+        if row is None: return
+        canonical = self.table.get_row_at(row)[0]
+        async with db_session.session() as s:
+            m = await s.get(ModelDeployment, canonical)
+            if m:
+                m.active = not m.active
+                await s.commit()
+        await self._refresh()
+
+    async def action_add(self) -> None:
+        await self.app.push_screen(AddModelModal())
+        await self._refresh()
+
+
+class AddModelModal(Screen):
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Label("New model deployment"),
+            Input(placeholder="canonical (e.g. claude-sonnet-4-6)", id="canonical"),
+            Input(placeholder="provider (openai/anthropic)", id="provider"),
+            Input(placeholder="azure_base_url", id="url"),
+            Input(placeholder="azure_api_version", id="ver"),
+            Input(placeholder="azure_key_ref", id="key"),
+            Horizontal(Button("Create", id="create"), Button("Cancel", id="cancel")),
+        )
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.app.pop_screen(); return
+        async with db_session.session() as s:
+            s.add(ModelDeployment(
+                canonical=self.query_one("#canonical", Input).value.strip(),
+                provider=self.query_one("#provider", Input).value.strip(),
+                azure_base_url=self.query_one("#url", Input).value.strip(),
+                azure_api_version=self.query_one("#ver", Input).value.strip(),
+                azure_key_ref=self.query_one("#key", Input).value.strip(),
+                active=True,
+            ))
+            await s.commit()
+        self.app.pop_screen()

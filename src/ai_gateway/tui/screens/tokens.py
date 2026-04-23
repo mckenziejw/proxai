@@ -13,6 +13,7 @@ class TokensScreen(Screen):
         Binding("r", "revoke", "Revoke"),
         Binding("e", "edit", "Edit"),
         Binding("u", "usage", "Usage"),
+        Binding("m", "models", "Models"),
         Binding("q", "app.quit", "Quit"),
         Binding("?", "help", "Help"),
     ]
@@ -60,8 +61,12 @@ class TokensScreen(Screen):
     def action_usage(self) -> None:
         self.notify("Usage screen not yet implemented")
 
+    async def action_models(self) -> None:
+        from ai_gateway.tui.screens.models import ModelsScreen
+        await self.app.push_screen(ModelsScreen())
+
     def action_help(self) -> None:
-        self.notify("Keys: a add, r revoke, e edit, u usage, q quit")
+        self.notify("Keys: a add, r revoke, e edit, u usage, m models, q quit")
 
 
 class _RawTokenModal(Screen):
