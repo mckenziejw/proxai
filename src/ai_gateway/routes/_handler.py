@@ -14,7 +14,7 @@ from ai_gateway.limits.gate import Limiter
 from ai_gateway.metering.parsers import UsageParser
 from ai_gateway.metering.snapshot import UsageSnapshot
 from ai_gateway.metering.tee import tee_stream
-from ai_gateway.metering.writer import UsageRowPayload, write_usage, schedule_usage
+from ai_gateway.metering.writer import UsageRowPayload, schedule_usage
 from ai_gateway.metrics import REQUEST_COUNT, UPSTREAM_LATENCY, INFLIGHT, RATE_LIMIT_HITS
 from ai_gateway.upstream import client as upstream_client
 from ai_gateway.upstream.request_builder import build_upstream_request
@@ -247,8 +247,9 @@ async def handle(
                 # Release the concurrency slot for all non-streaming exit paths.
                 # For the streaming success path deferred_inflight_release is True
                 # by the time we reach this block, so we skip the slot release here
-                # (tee's on_finish owns it).
-                if not deferred_inflight_release:
+                # (tee's on_finish owns it). Also skip if slot_held is already False —
+                # the misconfigured_key branch already released it.
+                if slot_held and not deferred_inflight_release:
                     await _limiter.release(token)
                     slot_held = False
 
@@ -259,7 +260,7 @@ async def handle(
             if slot_held:
                 await _limiter.release(token)
                 slot_held = False
-            await write_usage(UsageRowPayload(
+            schedule_usage(UsageRowPayload(
                 token_id=token.id if token else None,
                 subject=token.subject if token else None,
                 session_id=session_id,
