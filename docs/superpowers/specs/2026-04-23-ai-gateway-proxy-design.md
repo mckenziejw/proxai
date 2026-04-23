@@ -77,9 +77,9 @@ Two endpoints only, both accepting POST:
 - `POST /v1/chat/completions` — OpenAI wire format. Targets OpenAI-provider models on Foundry.
 - `POST /v1/messages` — Anthropic wire format. Targets Anthropic-provider models on Foundry.
 
-Both support streaming via SSE, tool use, and everything the underlying Foundry endpoints support (since the bodies are passed through).
+Both support streaming via SSE, tool use, and everything the underlying Foundry endpoints support. Request bodies are passed through unchanged with one exception: for OpenAI-format streaming requests, `stream_options.include_usage` is set to `true` if the client did not already specify it (required for terminal-chunk usage reporting).
 
-Two operational endpoints:
+Three operational endpoints:
 
 - `GET /healthz` — liveness; 200 if the process is up. No DB call.
 - `GET /readyz` — readiness; 200 only if Postgres is reachable and at least one active `model_deployments` row exists.
