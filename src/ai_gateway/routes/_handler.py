@@ -14,7 +14,7 @@ from ai_gateway.limits.gate import Limiter
 from ai_gateway.metering.parsers import UsageParser
 from ai_gateway.metering.snapshot import UsageSnapshot
 from ai_gateway.metering.tee import tee_stream
-from ai_gateway.metering.writer import UsageRowPayload, write_usage
+from ai_gateway.metering.writer import UsageRowPayload, write_usage, schedule_usage
 from ai_gateway.metrics import REQUEST_COUNT, UPSTREAM_LATENCY, INFLIGHT, RATE_LIMIT_HITS
 from ai_gateway.upstream import client as upstream_client
 from ai_gateway.upstream.request_builder import build_upstream_request
@@ -60,182 +60,220 @@ async def handle(
 ) -> Response:
     started = time.monotonic()
     session_id = request.headers.get("X-Lab-Session")
+
+    # Initialize all locals at the top so catch-all can reference them safely.
+    token = None
+    body: dict = {}
+    raw_body: bytes = b""
+    deployment = None
+    slot_held = False
+
     INFLIGHT.labels(route=path_tail).inc()
     # When the streaming success path is taken, INFLIGHT is decremented by the
     # tee's on_finish callback (after the stream ends), not by this finally.
     deferred_inflight_release = False
     try:
-        # Auth + model resolution (share one DB session)
         try:
-            async with db_session.session() as s:
-                token = await authenticate(request.headers.get("authorization"), session=s)
-                raw_body = await request.body()
-                try:
-                    body = json.loads(raw_body or b"{}")
-                except json.JSONDecodeError:
-                    raise ModelError("request body is not valid JSON")
-                deployment = await resolve_model(token, body, route_provider=route_provider, session=s)
-        except GatewayError as e:
-            if isinstance(e, (AllowlistError, ModelError)):
-                # record event even though we didn't go upstream
-                await write_usage(UsageRowPayload(
-                    token_id=getattr(locals().get("token"), "id", None),
-                    subject=getattr(locals().get("token"), "subject", None),
-                    session_id=session_id,
-                    provider=route_provider,
-                    model_canonical=(locals().get("body", {}) or {}).get("model", "") or "",
-                    azure_deployment=None, status=e.status_code, stream=False,
-                    usage=UsageSnapshot(),
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    error_code=e.error_code or type(e).__name__.lower(),
-                ))
-            REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
-            return _error_response(e)
-
-        # Limits — acquire slot + rpm
-        try:
-            await _limiter.acquire(token)
-        except (RateLimitError, ConcurrencyError) as e:
-            await write_usage(UsageRowPayload(
-                token_id=token.id, subject=token.subject, session_id=session_id,
-                provider=route_provider, model_canonical=deployment.canonical,
-                azure_deployment=deployment.azure_base_url,
-                status=e.status_code, stream=False, usage=UsageSnapshot(),
-                latency_ms=int((time.monotonic() - started) * 1000),
-                error_code=e.error_code,
-            ))
-            if isinstance(e, RateLimitError):
-                RATE_LIMIT_HITS.labels(kind="rpm").inc()
-            else:
-                RATE_LIMIT_HITS.labels(kind="concurrency").inc()
-            REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
-            return _error_response(e)
-
-        # Slot and rpm token are now held — must be released on every exit path.
-        try:
+            # Auth + model resolution (share one DB session)
             try:
-                req = build_upstream_request(
-                    deployment=deployment, body=body, path_tail=path_tail,
-                    incoming_headers=dict(request.headers),
-                    azure_keys=request.app.state.azure_keys,
-                )
-            except KeyError as exc:
-                log.error("azure key ref not found: %s", exc)
-                # Refund the slot (admin misconfiguration, not the student's fault)
-                await _limiter.release(token)
-                err_payload = UsageRowPayload(
+                async with db_session.session() as s:
+                    token = await authenticate(request.headers.get("authorization"), session=s)
+                    raw_body = await request.body()
+                    try:
+                        body = json.loads(raw_body or b"{}")
+                    except json.JSONDecodeError:
+                        raise ModelError("request body is not valid JSON")
+                    deployment = await resolve_model(token, body, route_provider=route_provider, session=s)
+            except GatewayError as e:
+                if isinstance(e, (AllowlistError, ModelError)):
+                    # record event even though we didn't go upstream
+                    schedule_usage(UsageRowPayload(
+                        token_id=token.id if token else None,
+                        subject=token.subject if token else None,
+                        session_id=session_id,
+                        provider=route_provider,
+                        model_canonical=body.get("model", "") or "",
+                        azure_deployment=None, status=e.status_code, stream=False,
+                        usage=UsageSnapshot(),
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        error_code=e.error_code or type(e).__name__.lower(),
+                    ))
+                REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
+                return _error_response(e)
+
+            # Limits — acquire slot + rpm
+            try:
+                await _limiter.acquire(token)
+                slot_held = True
+            except (RateLimitError, ConcurrencyError) as e:
+                schedule_usage(UsageRowPayload(
                     token_id=token.id, subject=token.subject, session_id=session_id,
                     provider=route_provider, model_canonical=deployment.canonical,
                     azure_deployment=deployment.azure_base_url,
-                    status=500, stream=bool(body.get("stream")), usage=UsageSnapshot(),
+                    status=e.status_code, stream=False, usage=UsageSnapshot(),
                     latency_ms=int((time.monotonic() - started) * 1000),
-                    error_code="misconfigured_key",
-                )
-                await write_usage(err_payload)
-                REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status="500").inc()
-                body_out = json.dumps({"error": {"type": "ConfigurationError",
-                                                  "message": "upstream key not configured"}})
-                return Response(content=body_out, status_code=500, media_type="application/json")
+                    error_code=e.error_code,
+                ))
+                if isinstance(e, RateLimitError):
+                    RATE_LIMIT_HITS.labels(kind="rpm").inc()
+                else:
+                    RATE_LIMIT_HITS.labels(kind="concurrency").inc()
+                REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
+                return _error_response(e)
 
-            stream_requested = bool(body.get("stream"))
-
-            if not stream_requested:
+            # Slot and rpm token are now held — must be released on every exit path.
+            try:
                 try:
-                    upstream_resp = await upstream_client.post(req)
-                except UpstreamError as e:
-                    await write_usage(UsageRowPayload(
+                    req = build_upstream_request(
+                        deployment=deployment, body=body, path_tail=path_tail,
+                        incoming_headers=dict(request.headers),
+                        azure_keys=request.app.state.azure_keys,
+                        raw_body=raw_body,
+                    )
+                except KeyError as exc:
+                    log.error("azure key ref not found: %s", exc)
+                    # Refund the slot (admin misconfiguration, not the student's fault)
+                    await _limiter.release(token)
+                    slot_held = False
+                    err_payload = UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
                         azure_deployment=deployment.azure_base_url,
-                        status=e.status_code, stream=False, usage=UsageSnapshot(),
+                        status=500, stream=bool(body.get("stream")), usage=UsageSnapshot(),
                         latency_ms=int((time.monotonic() - started) * 1000),
-                        error_code=e.error_code,
-                    ))
-                    REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
-                    return _error_response(e)
+                        error_code="misconfigured_key",
+                    )
+                    schedule_usage(err_payload)
+                    REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status="500").inc()
+                    body_out = json.dumps({"error": {"type": "ConfigurationError",
+                                                      "message": "upstream key not configured"}})
+                    return Response(content=body_out, status_code=500, media_type="application/json")
 
-                snap = await _parse_usage_from_body(upstream_resp.content, route_provider)
-                error_code = None
-                if upstream_resp.status_code >= 500:
-                    error_code = "upstream_5xx"
-                elif upstream_resp.status_code >= 400:
-                    error_code = "upstream_4xx"
-                await write_usage(UsageRowPayload(
-                    token_id=token.id, subject=token.subject, session_id=session_id,
-                    provider=route_provider, model_canonical=deployment.canonical,
-                    azure_deployment=deployment.azure_base_url,
-                    status=upstream_resp.status_code, stream=False, usage=snap,
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    error_code=error_code,
-                ))
+                stream_requested = bool(body.get("stream"))
+
+                if not stream_requested:
+                    try:
+                        upstream_resp = await upstream_client.post(req)
+                    except UpstreamError as e:
+                        schedule_usage(UsageRowPayload(
+                            token_id=token.id, subject=token.subject, session_id=session_id,
+                            provider=route_provider, model_canonical=deployment.canonical,
+                            azure_deployment=deployment.azure_base_url,
+                            status=e.status_code, stream=False, usage=UsageSnapshot(),
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                            error_code=e.error_code,
+                        ))
+                        REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
+                        return _error_response(e)
+
+                    snap = await _parse_usage_from_body(upstream_resp.content, route_provider)
+                    error_code = None
+                    if upstream_resp.status_code >= 500:
+                        error_code = "upstream_5xx"
+                    elif upstream_resp.status_code >= 400:
+                        error_code = "upstream_4xx"
+                    schedule_usage(UsageRowPayload(
+                        token_id=token.id, subject=token.subject, session_id=session_id,
+                        provider=route_provider, model_canonical=deployment.canonical,
+                        azure_deployment=deployment.azure_base_url,
+                        status=upstream_resp.status_code, stream=False, usage=snap,
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        error_code=error_code,
+                    ))
+                    latency = time.monotonic() - started
+                    UPSTREAM_LATENCY.labels(route=path_tail, provider=route_provider).observe(latency)
+                    REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
+                    return Response(
+                        content=upstream_resp.content,
+                        status_code=upstream_resp.status_code,
+                        media_type=upstream_resp.headers.get("content-type", "application/json"),
+                    )
+
+                # Streaming path
+                ctx = upstream_client.stream(req)
+                upstream_resp = await ctx.__aenter__()
+                if upstream_resp.status_code >= 400:
+                    # Read full error body and return non-stream
+                    body_bytes = await upstream_resp.aread()
+                    await ctx.__aexit__(None, None, None)
+                    err_code = "upstream_5xx" if upstream_resp.status_code >= 500 else "upstream_4xx"
+                    schedule_usage(UsageRowPayload(
+                        token_id=token.id, subject=token.subject, session_id=session_id,
+                        provider=route_provider, model_canonical=deployment.canonical,
+                        azure_deployment=deployment.azure_base_url,
+                        status=upstream_resp.status_code, stream=True, usage=UsageSnapshot(),
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        error_code=err_code,
+                    ))
+                    REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
+                    return Response(content=body_bytes, status_code=upstream_resp.status_code,
+                                    media_type=upstream_resp.headers.get("content-type", "application/json"))
+
+                parser = UsageParser.for_provider(route_provider)
                 latency = time.monotonic() - started
                 UPSTREAM_LATENCY.labels(route=path_tail, provider=route_provider).observe(latency)
                 REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
-                return Response(
-                    content=upstream_resp.content,
-                    status_code=upstream_resp.status_code,
-                    media_type=upstream_resp.headers.get("content-type", "application/json"),
-                )
 
-            # Streaming path
-            ctx = upstream_client.stream(req)
-            upstream_resp = await ctx.__aenter__()
-            if upstream_resp.status_code >= 400:
-                # Read full error body and return non-stream
-                body_bytes = await upstream_resp.aread()
-                await ctx.__aexit__(None, None, None)
-                err_code = "upstream_5xx" if upstream_resp.status_code >= 500 else "upstream_4xx"
-                await write_usage(UsageRowPayload(
+                # Build the on_finish callback: releases the concurrency slot and
+                # decrements INFLIGHT.  Both are fire-and-forget best-effort — tee
+                # logs exceptions from on_finish and continues to write_usage.
+                _token_ref = token
+                _path_tail_ref = path_tail
+
+                async def _on_finish() -> None:
+                    await _limiter.release(_token_ref)
+                    INFLIGHT.labels(route=_path_tail_ref).dec()
+
+                gen = tee_stream(
+                    upstream_resp=upstream_resp, parser=parser,
+                    upstream_ctx=ctx,
                     token_id=token.id, subject=token.subject, session_id=session_id,
                     provider=route_provider, model_canonical=deployment.canonical,
                     azure_deployment=deployment.azure_base_url,
-                    status=upstream_resp.status_code, stream=True, usage=UsageSnapshot(),
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    error_code=err_code,
-                ))
-                REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
-                return Response(content=body_bytes, status_code=upstream_resp.status_code,
-                                media_type=upstream_resp.headers.get("content-type", "application/json"))
+                    started_monotonic=started, stream=True,
+                    on_finish=_on_finish,
+                )
+                # Hand off lifecycle to tee — do NOT release the slot or decrement
+                # INFLIGHT in the outer finally.
+                deferred_inflight_release = True
+                slot_held = False
+                return StreamingResponse(
+                    gen,
+                    status_code=upstream_resp.status_code,
+                    media_type=upstream_resp.headers.get("content-type", "text/event-stream"),
+                )
+            finally:
+                # Release the concurrency slot for all non-streaming exit paths.
+                # For the streaming success path deferred_inflight_release is True
+                # by the time we reach this block, so we skip the slot release here
+                # (tee's on_finish owns it).
+                if not deferred_inflight_release:
+                    await _limiter.release(token)
+                    slot_held = False
 
-            parser = UsageParser.for_provider(route_provider)
-            latency = time.monotonic() - started
-            UPSTREAM_LATENCY.labels(route=path_tail, provider=route_provider).observe(latency)
-            REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
-
-            # Build the on_finish callback: releases the concurrency slot and
-            # decrements INFLIGHT.  Both are fire-and-forget best-effort — tee
-            # logs exceptions from on_finish and continues to write_usage.
-            _token_ref = token
-            _path_tail_ref = path_tail
-
-            async def _on_finish() -> None:
-                await _limiter.release(_token_ref)
-                INFLIGHT.labels(route=_path_tail_ref).dec()
-
-            gen = tee_stream(
-                upstream_resp=upstream_resp, parser=parser,
-                upstream_ctx=ctx,
-                token_id=token.id, subject=token.subject, session_id=session_id,
-                provider=route_provider, model_canonical=deployment.canonical,
-                azure_deployment=deployment.azure_base_url,
-                started_monotonic=started, stream=True,
-                on_finish=_on_finish,
-            )
-            # Hand off lifecycle to tee — do NOT release the slot or decrement
-            # INFLIGHT in the outer finally.
-            deferred_inflight_release = True
-            return StreamingResponse(
-                gen,
-                status_code=upstream_resp.status_code,
-                media_type=upstream_resp.headers.get("content-type", "text/event-stream"),
-            )
-        finally:
-            # Release the concurrency slot for all non-streaming exit paths.
-            # For the streaming success path deferred_inflight_release is True
-            # by the time we reach this block, so we skip the slot release here
-            # (tee's on_finish owns it).
-            if not deferred_inflight_release:
+        except GatewayError:
+            raise  # already handled above
+        except Exception as exc:
+            log.exception("unexpected handler error")
+            if slot_held:
                 await _limiter.release(token)
+                slot_held = False
+            await write_usage(UsageRowPayload(
+                token_id=token.id if token else None,
+                subject=token.subject if token else None,
+                session_id=session_id,
+                provider=route_provider,
+                model_canonical=deployment.canonical if deployment else body.get("model", "") or "",
+                azure_deployment=deployment.azure_base_url if deployment else None,
+                status=500, stream=False, usage=UsageSnapshot(),
+                latency_ms=int((time.monotonic() - started) * 1000),
+                error_code="internal_error",
+            ))
+            REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status="500").inc()
+            return Response(
+                content=json.dumps({"error": {"type": "InternalError", "message": "internal error"}}),
+                status_code=500, media_type="application/json",
+            )
     finally:
         if not deferred_inflight_release:
             INFLIGHT.labels(route=path_tail).dec()

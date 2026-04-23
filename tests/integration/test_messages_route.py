@@ -173,3 +173,43 @@ async def test_missing_azure_key_returns_500_with_usage_row(app, session, mock_u
     assert len(rows) == 1
     assert rows[0].error_code == "misconfigured_key"
     assert rows[0].status == 500
+
+# ---------------------------------------------------------------------------
+# I4: unexpected internal error → 500 + usage row with error_code="internal_error"
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_internal_error_returns_500_with_usage_row(app, session, mock_upstream, monkeypatch):
+    """An unforeseen exception in the handler must return 500 (without leaking details)
+    and write a usage row with error_code='internal_error'.
+    """
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+    from ai_gateway.upstream import client as _upstream_client
+
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+
+    # Simulate an unexpected bug: upstream_client.post raises RuntimeError
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("simulated internal bug")
+
+    monkeypatch.setattr(_upstream_client, "post", _boom)
+
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "stream": False, "messages": []},
+        )
+
+    assert r.status_code == 500
+    body_obj = r.json()
+    assert body_obj["error"]["type"] == "InternalError"
+    # Must not leak the exception message
+    assert "simulated" not in body_obj["error"]["message"]
+
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].error_code == "internal_error"
+    assert rows[0].status == 500
