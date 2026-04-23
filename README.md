@@ -11,10 +11,11 @@ Proxies OpenAI and Anthropic API calls to Azure Foundry. See
 ## Deployment
 
 1. Install the package to `/opt/ai-gateway` with a venv (`uv sync` inside it).
-2. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
-3. Create `/etc/ai-gateway/gateway.env` with at least `GATEWAY_DB_URL`.
-4. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in Azure keys, `chmod 0600`.
-5. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
+2. Create `/var/log/ai-gateway` and set ownership: `mkdir -p /var/log/ai-gateway && chown gateway: /var/log/ai-gateway`.
+3. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
+4. Create `/etc/ai-gateway/gateway.env` with at least `GATEWAY_DB_URL`.
+5. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in Azure keys, `chmod 0600`.
+6. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
 
 ## Runbook
 

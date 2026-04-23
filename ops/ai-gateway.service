@@ -14,6 +14,11 @@ ExecStart=/opt/ai-gateway/.venv/bin/uvicorn ai_gateway.main:build_app --factory 
     --host 0.0.0.0 --port 8080 --workers 4
 Restart=always
 LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/log/ai-gateway
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

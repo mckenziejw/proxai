@@ -210,6 +210,7 @@ async def handle(
                                     media_type=upstream_resp.headers.get("content-type", "application/json"))
 
                 parser = UsageParser.for_provider(route_provider)
+                # For streaming: record time-to-first-byte (headers received), not time-to-last-byte.
                 latency = time.monotonic() - started
                 UPSTREAM_LATENCY.labels(route=path_tail, provider=route_provider).observe(latency)
                 REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()

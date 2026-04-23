@@ -47,6 +47,7 @@ async def tee_stream(
         error_code = "client_disconnect"
         raise
     except GeneratorExit:
+        # Starlette may close the generator on client disconnect; label the usage row.
         error_code = error_code or "client_disconnect"
         raise
     finally:
