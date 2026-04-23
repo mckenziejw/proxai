@@ -1,0 +1,20 @@
+from fastapi import FastAPI
+from ai_gateway.config import Settings, load_azure_keys
+from ai_gateway.db import session as db_session
+from ai_gateway.upstream import client as upstream_client
+from ai_gateway.routes import ops
+
+def build_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    db_session.init(settings.db_url)
+    upstream_client.init(settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s)
+    app = FastAPI(title="ai-gateway")
+    app.state.azure_keys = load_azure_keys(settings.secrets_file)
+    app.state.settings = settings
+    app.include_router(ops.router)
+    return app
+
+def run() -> None:
+    import uvicorn
+    s = Settings()
+    uvicorn.run("ai_gateway.main:build_app", factory=True, host=s.bind_host, port=s.bind_port)

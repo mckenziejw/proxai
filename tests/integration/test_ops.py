@@ -1,0 +1,38 @@
+import pytest
+from fastapi.testclient import TestClient
+from ai_gateway.main import build_app
+from ai_gateway.db import session as db_session
+from ai_gateway.db import ModelDeployment
+
+def test_healthz(db_inited):
+    app = build_app()
+    c = TestClient(app)
+    r = c.get("/healthz")
+    assert r.status_code == 200
+
+@pytest.fixture
+def app(monkeypatch, db_inited):
+    monkeypatch.setenv("GATEWAY_DB_URL",
+        "postgresql+asyncpg://gateway:gateway@localhost/gateway_test")
+    return build_app()
+
+@pytest.mark.asyncio
+async def test_readyz_requires_active_deployment(app, session):
+    with TestClient(app) as c:
+        r = c.get("/readyz")
+        assert r.status_code == 503  # no deployments yet
+
+        session.add(ModelDeployment(canonical="m", provider="anthropic",
+                                    azure_base_url="u", azure_api_version="v",
+                                    azure_key_ref="K", active=True))
+        await session.commit()
+
+        r = c.get("/readyz")
+        assert r.status_code == 200
+
+def test_metrics(db_inited):
+    app = build_app()
+    c = TestClient(app)
+    r = c.get("/metrics")
+    assert r.status_code == 200
+    assert "text/plain" in r.headers["content-type"]

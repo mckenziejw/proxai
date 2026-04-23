@@ -34,5 +34,7 @@ async def _clean_tables(_engine):
 
 @pytest_asyncio.fixture
 async def db_inited(_engine):
+    os.environ["GATEWAY_DB_URL"] = TEST_DB_URL
     db_session.init(TEST_DB_URL)
     yield
+    os.environ.pop("GATEWAY_DB_URL", None)
