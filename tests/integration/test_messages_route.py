@@ -138,3 +138,38 @@ async def test_concurrency_slot_held_during_streaming(app, session):
     # req-3: slot is now free — must succeed
     await lim.acquire(token_row)
     await lim.release(token_row)
+
+# ---------------------------------------------------------------------------
+# C3: missing Azure key → 500 with "misconfigured_key" error_code + usage row
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_missing_azure_key_returns_500_with_usage_row(app, session, mock_upstream):
+    """A deployment whose azure_key_ref is absent from app.state.azure_keys
+    must return 500 with error code "misconfigured_key" and write a usage row.
+    """
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+
+    raw, _ = await make_token(session)
+    # Deployment uses key ref "K_TEST" but we will remove it from azure_keys
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    # Remove the key so the gateway has no way to authenticate with upstream
+    app.state.azure_keys = {}  # K_TEST is gone
+
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "messages": []},
+        )
+
+    assert r.status_code == 500
+    body_obj = r.json()
+    assert body_obj["error"]["type"] == "ConfigurationError"
+
+    # A usage row must have been written with error_code="misconfigured_key"
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].error_code == "misconfigured_key"
+    assert rows[0].status == 500
