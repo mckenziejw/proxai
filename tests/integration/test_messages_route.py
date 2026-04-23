@@ -1,0 +1,104 @@
+# tests/integration/test_messages_route.py
+import pytest
+import respx
+import httpx
+from pathlib import Path
+from fastapi.testclient import TestClient
+from ai_gateway.main import build_app
+from tests.integration._helpers import make_token, make_deployment
+
+FIX = Path(__file__).parent.parent / "fixtures" / "sse"
+
+@pytest.fixture
+def app(monkeypatch, db_inited):
+    monkeypatch.setenv("GATEWAY_DB_URL",
+        "postgresql+asyncpg://gateway:gateway@localhost/gateway_test")
+    app = build_app()
+    app.state.azure_keys = {"K_TEST": "secret"}
+    return app
+
+@pytest.mark.asyncio
+async def test_streaming_happy_path(app, session, mock_upstream):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    body = FIX.joinpath("anthropic_basic.bin").read_bytes()
+    mock_upstream.post(url__startswith="https://foundry.test").mock(
+        return_value=httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+    )
+
+    with TestClient(app) as c:
+        r = c.post("/v1/messages",
+                   headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "claude-3", "stream": True, "max_tokens": 10, "messages": []})
+        assert r.status_code == 200
+        assert r.content == body
+
+    # Verify a usage row was written with correct values
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == 200
+    assert row.stream is True
+    assert row.input_tokens == 12
+    assert row.output_tokens == 6
+
+@pytest.mark.asyncio
+async def test_401_no_auth(app, session):
+    with TestClient(app) as c:
+        r = c.post("/v1/messages", json={"model": "m"})
+    assert r.status_code == 401
+
+@pytest.mark.asyncio
+async def test_401_unknown_token(app, session):
+    with TestClient(app) as c:
+        r = c.post("/v1/messages", headers={"authorization": "Bearer glk_unknown"},
+                   json={"model": "m"})
+    assert r.status_code == 401
+
+@pytest.mark.asyncio
+async def test_403_allowlist(app, session, mock_upstream):
+    raw, _ = await make_token(session, allowlist=["other-model"])
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    with TestClient(app) as c:
+        r = c.post("/v1/messages", headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "claude-3"})
+    assert r.status_code == 403
+
+@pytest.mark.asyncio
+async def test_400_provider_mismatch(app, session, mock_upstream):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="gpt-x", provider="openai")
+    with TestClient(app) as c:
+        r = c.post("/v1/messages", headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "gpt-x"})
+    assert r.status_code == 400
+
+@pytest.mark.asyncio
+async def test_upstream_5xx_passes_through(app, session, mock_upstream):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    mock_upstream.post(url__startswith="https://foundry.test").mock(
+        return_value=httpx.Response(503, content=b'{"error":"unavailable"}',
+                                    headers={"content-type": "application/json"}))
+    with TestClient(app) as c:
+        r = c.post("/v1/messages", headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "claude-3", "stream": False, "messages": []})
+    assert r.status_code == 503
+    assert r.content == b'{"error":"unavailable"}'
+
+@pytest.mark.asyncio
+async def test_rate_limit(app, session, mock_upstream):
+    raw, _ = await make_token(session, rpm=1, conc=1)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    mock_upstream.post(url__startswith="https://foundry.test").mock(
+        return_value=httpx.Response(200, json={"usage": {"input_tokens": 1, "output_tokens": 1}}))
+    with TestClient(app) as c:
+        r1 = c.post("/v1/messages", headers={"authorization": f"Bearer {raw}"},
+                    json={"model": "claude-3"})
+        r2 = c.post("/v1/messages", headers={"authorization": f"Bearer {raw}"},
+                    json={"model": "claude-3"})
+    assert r1.status_code == 200
+    assert r2.status_code == 429
+    assert "Retry-After" in r2.headers
