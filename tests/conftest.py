@@ -1,9 +1,6 @@
 import os
-import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from alembic import command
-from alembic.config import Config
 from ai_gateway.db import Base
 from ai_gateway.db import session as db_session
 
@@ -12,7 +9,7 @@ TEST_DB_URL = os.environ.get(
     "postgresql+asyncpg://gateway:gateway@localhost/gateway_test",
 )
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
+@pytest_asyncio.fixture(scope="session")
 async def _engine():
     engine = create_async_engine(TEST_DB_URL)
     async with engine.begin() as conn:
@@ -28,7 +25,7 @@ async def session(_engine) -> AsyncSession:
         yield s
         await s.rollback()
 
-@pytest_asyncio.fixture(autouse=True, loop_scope="session")
+@pytest_asyncio.fixture(autouse=True)
 async def _clean_tables(_engine):
     yield
     async with _engine.begin() as conn:
@@ -37,6 +34,5 @@ async def _clean_tables(_engine):
 
 @pytest_asyncio.fixture
 async def db_inited(_engine):
-    # initialize the module-level session factory for code under test
     db_session.init(TEST_DB_URL)
     yield
