@@ -5,9 +5,11 @@ from ai_gateway.upstream import client as upstream_client
 from ai_gateway.routes import ops
 from ai_gateway.routes import messages as messages_route
 from ai_gateway.routes import chat_completions as chat_route
+from ai_gateway.logging_conf import configure as configure_logging
 
 def build_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    configure_logging()
     db_session.init(settings.db_url)
     upstream_client.init(settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s)
     app = FastAPI(title="ai-gateway")
