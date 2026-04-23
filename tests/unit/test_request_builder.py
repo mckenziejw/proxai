@@ -1,5 +1,4 @@
 # tests/unit/test_request_builder.py
-import json
 from ai_gateway.upstream.request_builder import build_upstream_request
 from ai_gateway.db import ModelDeployment
 

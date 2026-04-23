@@ -1,6 +1,4 @@
-import asyncio
 import pytest
-from unittest.mock import AsyncMock, MagicMock
 from ai_gateway.metering.tee import tee_stream
 from ai_gateway.metering.snapshot import UsageSnapshot
 

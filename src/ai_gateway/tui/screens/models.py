@@ -3,7 +3,6 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Header, Footer, Input, Button, Label
 from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
-from sqlalchemy import select
 from ai_gateway.db import session as db_session
 from ai_gateway.db import ModelDeployment
 from ai_gateway.tui import queries
@@ -36,7 +35,8 @@ class ModelsScreen(Screen):
 
     async def action_toggle_active(self) -> None:
         row = self.table.cursor_row
-        if row is None: return
+        if row is None:
+            return
         canonical = self.table.get_row_at(row)[0]
         async with db_session.session() as s:
             m = await s.get(ModelDeployment, canonical)
@@ -64,7 +64,8 @@ class AddModelModal(Screen):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
-            self.app.pop_screen(); return
+            self.app.pop_screen()
+            return
         async with db_session.session() as s:
             s.add(ModelDeployment(
                 canonical=self.query_one("#canonical", Input).value.strip(),

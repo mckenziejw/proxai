@@ -1,4 +1,3 @@
-import os
 from ai_gateway.config import Settings, load_azure_keys
 
 def test_settings_reads_env(monkeypatch):

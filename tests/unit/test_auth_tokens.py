@@ -1,5 +1,11 @@
 import pytest
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
 from ai_gateway.auth.tokens import generate_token, hash_token, PREFIX
+from ai_gateway.auth.authenticate import authenticate
+from ai_gateway.db import Token
+from ai_gateway.errors import AuthError
 
 def test_generate_returns_prefixed_string():
     t = generate_token()
@@ -18,14 +24,6 @@ def test_same_input_same_hash():
 def test_different_input_different_hash():
     assert hash_token("glk_a") != hash_token("glk_b")
 
-
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
-import pytest
-from sqlalchemy import select
-from ai_gateway.auth.tokens import authenticate, hash_token, generate_token
-from ai_gateway.db import Token
-from ai_gateway.errors import AuthError
 
 @pytest.mark.asyncio
 async def test_authenticate_rejects_missing():
@@ -49,7 +47,8 @@ async def test_authenticate_returns_token_on_valid(session):
         id=uuid4(), token_hash=hash_token(raw), name="n", subject="student:a",
         kind="student", rpm_limit=60, concurrency_limit=2,
     )
-    session.add(t); await session.commit()
+    session.add(t)
+    await session.commit()
     got = await authenticate(f"Bearer {raw}", session=session)
     assert got.id == t.id
 
@@ -61,7 +60,8 @@ async def test_authenticate_rejects_revoked(session):
         kind="student", rpm_limit=60, concurrency_limit=2,
         revoked_at=datetime.now(timezone.utc),
     )
-    session.add(t); await session.commit()
+    session.add(t)
+    await session.commit()
     with pytest.raises(AuthError):
         await authenticate(f"Bearer {raw}", session=session)
 
@@ -73,6 +73,7 @@ async def test_authenticate_rejects_expired(session):
         kind="student", rpm_limit=60, concurrency_limit=2,
         expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
     )
-    session.add(t); await session.commit()
+    session.add(t)
+    await session.commit()
     with pytest.raises(AuthError):
         await authenticate(f"Bearer {raw}", session=session)

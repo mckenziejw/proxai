@@ -4,7 +4,7 @@ from sqlalchemy import (
     BigInteger, Boolean, DateTime, ForeignKey, Integer,
     LargeBinary, PrimaryKeyConstraint, SmallInteger, String, text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):

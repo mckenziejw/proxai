@@ -33,7 +33,8 @@ class AllowlistModal(Screen):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
-            self.app.pop_screen(); return
+            self.app.pop_screen()
+            return
         chosen = {n for n, cb in self._checkboxes if cb.value}
         async with db_session.session() as s:
             existing = (await s.execute(select(TokenModelAllowlist).where(

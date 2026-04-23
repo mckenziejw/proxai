@@ -18,7 +18,7 @@ def app(db_inited):
 @pytest.mark.asyncio
 async def test_streaming_injects_include_usage(app, session, mock_upstream):
     raw, _ = await make_token(session)
-    d = await make_deployment(session, canonical="gpt-x", provider="openai")
+    await make_deployment(session, canonical="gpt-x", provider="openai")
 
     captured = {}
     def record(req):

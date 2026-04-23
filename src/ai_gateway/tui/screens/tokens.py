@@ -58,7 +58,8 @@ class TokensScreen(Screen):
 
     async def action_edit(self) -> None:
         row = self.table.cursor_row
-        if row is None: return
+        if row is None:
+            return
         name = self.table.get_row_at(row)[0]
         for t in await queries.list_tokens():
             if t.name == name:
@@ -117,7 +118,8 @@ class AddTokenModal(Screen):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
-            self.app.pop_screen(); return
+            self.app.pop_screen()
+            return
         name = self.query_one("#name", Input).value.strip()
         subject = self.query_one("#subject", Input).value.strip()
         kind = self.query_one("#kind", Input).value.strip() or "student"
@@ -125,7 +127,8 @@ class AddTokenModal(Screen):
         rpm = int(self.query_one("#rpm", Input).value or "60")
         conc = int(self.query_one("#conc", Input).value or "2")
         if not name or not subject:
-            self.notify("name and subject are required"); return
+            self.notify("name and subject are required")
+            return
 
         raw = generate_token()
         await queries.insert_token(

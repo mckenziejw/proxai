@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 
 class GatewayError(Exception):
     status_code: int = 500

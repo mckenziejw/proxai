@@ -1,5 +1,7 @@
 import os
+import pytest
 import pytest_asyncio
+import respx
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from ai_gateway.db import Base
 from ai_gateway.db import session as db_session
@@ -38,9 +40,6 @@ async def db_inited(_engine):
     db_session.init(TEST_DB_URL)
     yield
     os.environ.pop("GATEWAY_DB_URL", None)
-
-import respx
-import pytest
 
 @pytest.fixture
 def mock_upstream():

@@ -2,7 +2,6 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from ai_gateway.main import build_app
-from ai_gateway.db import session as db_session
 from ai_gateway.db import ModelDeployment
 
 def test_healthz(db_inited):

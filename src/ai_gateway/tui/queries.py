@@ -1,6 +1,6 @@
 from sqlalchemy import select
 from ai_gateway.db import session as db_session
-from ai_gateway.db import Token, ModelDeployment, UsageEvent, TokenModelAllowlist
+from ai_gateway.db import Token, ModelDeployment, UsageEvent
 
 async def list_tokens() -> list[Token]:
     async with db_session.session() as s:

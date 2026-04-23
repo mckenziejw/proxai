@@ -4,11 +4,11 @@ import time
 from typing import Literal
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
-from ai_gateway.auth.tokens import authenticate
+from ai_gateway.auth.authenticate import authenticate
 from ai_gateway.auth.resolver import resolve_model
 from ai_gateway.db import session as db_session
 from ai_gateway.errors import (
-    AuthError, AllowlistError, ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
+    AllowlistError, ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
 )
 from ai_gateway.limits.gate import Limiter
 from ai_gateway.metering.parsers import UsageParser
@@ -253,7 +253,7 @@ async def handle(
 
         except GatewayError:
             raise  # already handled above
-        except Exception as exc:
+        except Exception:
             log.exception("unexpected handler error")
             if slot_held:
                 await _limiter.release(token)

@@ -1,5 +1,4 @@
 from pathlib import Path
-import pytest
 from ai_gateway.metering.parsers import OpenAIUsageParser
 
 FIX = Path(__file__).parent.parent / "fixtures" / "sse"

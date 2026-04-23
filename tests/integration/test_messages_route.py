@@ -1,6 +1,5 @@
 # tests/integration/test_messages_route.py
 import pytest
-import respx
 import httpx
 from pathlib import Path
 from fastapi.testclient import TestClient
