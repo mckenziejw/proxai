@@ -1,7 +1,7 @@
 import asyncio
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from uuid import UUID
 from ai_gateway.errors import RateLimitError, ConcurrencyError
 
@@ -51,13 +51,31 @@ class Limiter:
         if s is not None and s.inflight > 0:
             s.inflight -= 1
 
+    async def acquire(self, token) -> None:
+        """Acquire concurrency slot first (no rpm cost), then take rpm token.
+
+        Order matters: if the concurrency slot is full we must not burn an rpm
+        token for a request that will never run.  If rpm is exhausted after the
+        slot is acquired, release the slot before re-raising RateLimitError.
+        """
+        async with self._lock:
+            self._acquire_slot(token)  # raises ConcurrencyError — no side-effects yet
+            try:
+                self._take(token)      # raises RateLimitError — slot already held
+            except RateLimitError:
+                self._release_slot(token)
+                raise
+
+    async def release(self, token) -> None:
+        """Release the concurrency slot held by acquire()."""
+        async with self._lock:
+            self._release_slot(token)
+
     @asynccontextmanager
     async def gate(self, token):
-        async with self._lock:
-            self._take(token)
-            self._acquire_slot(token)
+        """Convenience context-manager for the non-streaming path."""
+        await self.acquire(token)
         try:
             yield
         finally:
-            async with self._lock:
-                self._release_slot(token)
+            await self.release(token)

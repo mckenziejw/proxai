@@ -64,3 +64,47 @@ async def test_concurrency_released_on_exception():
     # Slot should be free — this should not raise
     async with lim.gate(t):
         pass
+
+# ---------------------------------------------------------------------------
+# I5: rpm bucket must NOT be consumed when concurrency cap rejects the request
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_rpm_not_consumed_on_concurrency_reject():
+    """Slot full → ConcurrencyError must leave the rpm bucket untouched."""
+    lim = Limiter()
+    # rpm=5 means 5 requests before exhaustion; conc=1
+    t = FakeToken(rpm=5, conc=1)
+
+    # Hold the slot
+    await lim.acquire(t)   # uses 1 rpm token (slot now held)
+    # Second acquire must fail with ConcurrencyError — not RateLimitError
+    with pytest.raises(ConcurrencyError):
+        await lim.acquire(t)
+
+    # Release the slot; we should have 4 rpm tokens remaining (5 - 1 used)
+    await lim.release(t)
+
+    # Exhaust the remaining 4 tokens — none should raise
+    for _ in range(4):
+        await lim.acquire(t)
+        await lim.release(t)
+
+    # Now the 6th acquire (5 already used) must raise RateLimitError
+    with pytest.raises(RateLimitError):
+        await lim.acquire(t)
+
+@pytest.mark.asyncio
+async def test_acquire_release_directly():
+    """acquire/release public API works symmetrically."""
+    lim = Limiter()
+    t = FakeToken(rpm=10, conc=1)
+
+    await lim.acquire(t)
+    # slot is held; second acquire raises ConcurrencyError
+    with pytest.raises(ConcurrencyError):
+        await lim.acquire(t)
+    await lim.release(t)
+    # slot released; acquire succeeds again
+    await lim.acquire(t)
+    await lim.release(t)
