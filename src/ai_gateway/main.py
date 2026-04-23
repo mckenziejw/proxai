@@ -3,6 +3,7 @@ from ai_gateway.config import Settings, load_azure_keys
 from ai_gateway.db import session as db_session
 from ai_gateway.upstream import client as upstream_client
 from ai_gateway.routes import ops
+from ai_gateway.routes import messages as messages_route
 
 def build_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
@@ -12,6 +13,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     app.state.azure_keys = load_azure_keys(settings.secrets_file)
     app.state.settings = settings
     app.include_router(ops.router)
+    app.include_router(messages_route.router)
     return app
 
 def run() -> None:
