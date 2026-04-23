@@ -1,0 +1,69 @@
+from datetime import datetime
+from uuid import UUID, uuid4
+from sqlalchemy import (
+    BigInteger, Boolean, DateTime, ForeignKey, Integer,
+    LargeBinary, PrimaryKeyConstraint, SmallInteger, String, text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+class Base(DeclarativeBase):
+    pass
+
+TOKEN_KINDS = ("student", "dev", "service")
+PROVIDERS = ("openai", "anthropic")
+
+class Token(Base):
+    __tablename__ = "tokens"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    course: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    rpm_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    concurrency_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    allowlist: Mapped[list["TokenModelAllowlist"]] = relationship(back_populates="token", cascade="all, delete-orphan")
+
+class TokenModelAllowlist(Base):
+    __tablename__ = "token_model_allowlist"
+    __table_args__ = (PrimaryKeyConstraint("token_id", "model"),)
+
+    token_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("tokens.id", ondelete="CASCADE"))
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    token: Mapped[Token] = relationship(back_populates="allowlist")
+
+class ModelDeployment(Base):
+    __tablename__ = "model_deployments"
+
+    canonical: Mapped[str] = mapped_column(String(100), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    azure_base_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    azure_api_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    azure_key_ref: Mapped[str] = mapped_column(String(100), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+class UsageEvent(Base):
+    __tablename__ = "usage_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), index=True)
+    token_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    subject: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    session_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    model_canonical: Mapped[str] = mapped_column(String(100), nullable=False)
+    azure_deployment: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    stream: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_read_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cache_write_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
