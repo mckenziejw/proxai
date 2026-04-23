@@ -66,8 +66,9 @@ class TokensScreen(Screen):
                 await self._refresh()
                 return
 
-    def action_usage(self) -> None:
-        self.notify("Usage screen not yet implemented")
+    async def action_usage(self) -> None:
+        from ai_gateway.tui.screens.usage import UsageScreen
+        await self.app.push_screen(UsageScreen())
 
     async def action_models(self) -> None:
         from ai_gateway.tui.screens.models import ModelsScreen
