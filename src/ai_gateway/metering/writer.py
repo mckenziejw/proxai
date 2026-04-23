@@ -5,6 +5,7 @@ from sqlalchemy import text
 from ai_gateway.db import UsageEvent
 from ai_gateway.db import session as db_session
 from ai_gateway.metering.snapshot import UsageSnapshot
+from ai_gateway.metrics import METERING_WRITE_FAILURES
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ async def write_usage(p: UsageRowPayload, *, statement_timeout_ms: int = 2000) -
             ))
             await s.commit()
     except Exception as e:
+        METERING_WRITE_FAILURES.inc()
         log.error("metering write failed", extra={"payload": _safe_payload(p), "error": str(e)})
 
 def _safe_payload(p: UsageRowPayload) -> dict:

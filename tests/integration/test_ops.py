@@ -36,3 +36,12 @@ def test_metrics(db_inited):
     r = c.get("/metrics")
     assert r.status_code == 200
     assert "text/plain" in r.headers["content-type"]
+
+def test_metrics_includes_gateway_series(db_inited):
+    from fastapi.testclient import TestClient
+    from ai_gateway.main import build_app
+    c = TestClient(build_app())
+    r = c.get("/metrics")
+    text = r.text
+    assert "gateway_requests_total" in text
+    assert "gateway_upstream_latency_seconds" in text
