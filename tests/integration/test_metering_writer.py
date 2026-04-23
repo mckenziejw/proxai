@@ -1,7 +1,7 @@
 import pytest
 from uuid import uuid4
 from sqlalchemy import select
-from ai_gateway.metering.writer import write_usage, UsageRowPayload
+from ai_gateway.metering.writer import write_usage, schedule_usage, wait_pending, UsageRowPayload
 from ai_gateway.metering.snapshot import UsageSnapshot
 from ai_gateway.db import UsageEvent
 
@@ -34,3 +34,16 @@ async def test_logs_on_db_failure(monkeypatch, caplog):
     # must not raise
     await write_usage(payload)
     assert any("metering write failed" in r.message for r in caplog.records)
+
+@pytest.mark.asyncio
+async def test_schedule_and_wait_writes_row(session, db_inited):
+    payload = UsageRowPayload(
+        token_id=None, subject="s", session_id=None,
+        provider="anthropic", model_canonical="m", azure_deployment=None,
+        status=200, stream=False, usage=UsageSnapshot(input_tokens=1, output_tokens=1),
+        latency_ms=1, error_code=None,
+    )
+    schedule_usage(payload)
+    await wait_pending()
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1

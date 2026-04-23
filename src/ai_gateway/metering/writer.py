@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import asdict, dataclass
 from uuid import UUID
@@ -8,6 +9,19 @@ from ai_gateway.metering.snapshot import UsageSnapshot
 from ai_gateway.metrics import METERING_WRITE_FAILURES
 
 log = logging.getLogger(__name__)
+
+_pending: set[asyncio.Task] = set()
+
+def schedule_usage(p: "UsageRowPayload", *, statement_timeout_ms: int = 2000) -> None:
+    """Fire-and-forget schedule of write_usage. Failures are logged inside write_usage."""
+    task = asyncio.create_task(write_usage(p, statement_timeout_ms=statement_timeout_ms))
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
+
+async def wait_pending() -> None:
+    """Wait for all scheduled write_usage tasks. For shutdown and tests."""
+    if _pending:
+        await asyncio.gather(*list(_pending), return_exceptions=True)
 
 @dataclass
 class UsageRowPayload:

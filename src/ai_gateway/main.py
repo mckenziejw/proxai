@@ -3,12 +3,14 @@ from fastapi import FastAPI
 from ai_gateway.config import Settings, load_azure_keys
 from ai_gateway.db import session as db_session
 from ai_gateway.upstream import client as upstream_client
+from ai_gateway.metering.writer import wait_pending
 from ai_gateway.routes import ops
 from ai_gateway.logging_conf import configure as configure_logging
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     yield
+    await wait_pending()
     await upstream_client.close()
 
 def build_app(settings: Settings | None = None) -> FastAPI:
