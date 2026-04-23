@@ -1,0 +1,171 @@
+import json
+import time
+from typing import Literal
+from fastapi import Request
+from fastapi.responses import Response, StreamingResponse
+from ai_gateway.auth.tokens import authenticate
+from ai_gateway.auth.resolver import resolve_model
+from ai_gateway.db import session as db_session
+from ai_gateway.errors import (
+    AuthError, AllowlistError, ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
+)
+from ai_gateway.limits.gate import Limiter
+from ai_gateway.metering.parsers import UsageParser
+from ai_gateway.metering.snapshot import UsageSnapshot
+from ai_gateway.metering.tee import tee_stream
+from ai_gateway.metering.writer import UsageRowPayload, write_usage
+from ai_gateway.upstream import client as upstream_client
+from ai_gateway.upstream.request_builder import build_upstream_request
+
+_limiter = Limiter()
+
+def _error_response(e: GatewayError) -> Response:
+    body = {"error": {"type": type(e).__name__, "message": str(e)}}
+    if isinstance(e, UpstreamError):
+        return Response(content=e.body, status_code=e.status_code, media_type="application/json")
+    headers = {}
+    if isinstance(e, RateLimitError):
+        headers["Retry-After"] = str(e.retry_after)
+    return Response(content=json.dumps(body), status_code=e.status_code,
+                    media_type="application/json", headers=headers)
+
+async def _parse_usage_from_body(body_bytes: bytes, provider: str) -> UsageSnapshot:
+    try:
+        obj = json.loads(body_bytes)
+    except Exception:
+        return UsageSnapshot()
+    usage = obj.get("usage") if isinstance(obj, dict) else None
+    snap = UsageSnapshot()
+    if not isinstance(usage, dict):
+        return snap
+    if provider == "openai":
+        snap.input_tokens = usage.get("prompt_tokens")
+        snap.output_tokens = usage.get("completion_tokens")
+        details = usage.get("prompt_tokens_details") or {}
+        if isinstance(details, dict):
+            snap.cache_read_tokens = details.get("cached_tokens")
+    elif provider == "anthropic":
+        snap.input_tokens = usage.get("input_tokens")
+        snap.output_tokens = usage.get("output_tokens")
+        snap.cache_read_tokens = usage.get("cache_read_input_tokens")
+        snap.cache_write_tokens = usage.get("cache_creation_input_tokens")
+    return snap
+
+async def handle(
+    request: Request, *, route_provider: Literal["openai", "anthropic"], path_tail: str,
+) -> Response:
+    started = time.monotonic()
+    session_id = request.headers.get("X-Lab-Session")
+
+    # Auth + model resolution (share one DB session)
+    try:
+        async with db_session.session() as s:
+            token = await authenticate(request.headers.get("authorization"), session=s)
+            raw_body = await request.body()
+            try:
+                body = json.loads(raw_body or b"{}")
+            except json.JSONDecodeError:
+                raise ModelError("request body is not valid JSON")
+            deployment = await resolve_model(token, body, route_provider=route_provider, session=s)
+    except GatewayError as e:
+        if isinstance(e, (AllowlistError, ModelError)):
+            # record event even though we didn't go upstream
+            await write_usage(UsageRowPayload(
+                token_id=getattr(locals().get("token"), "id", None),
+                subject=getattr(locals().get("token"), "subject", None),
+                session_id=session_id,
+                provider=route_provider,
+                model_canonical=(locals().get("body", {}) or {}).get("model", "") or "",
+                azure_deployment=None, status=e.status_code, stream=False,
+                usage=UsageSnapshot(),
+                latency_ms=int((time.monotonic() - started) * 1000),
+                error_code=e.error_code or type(e).__name__.lower(),
+            ))
+        return _error_response(e)
+
+    # Limits
+    try:
+        async with _limiter.gate(token):
+            req = build_upstream_request(
+                deployment=deployment, body=body, path_tail=path_tail,
+                incoming_headers=dict(request.headers),
+                azure_keys=request.app.state.azure_keys,
+            )
+            stream_requested = bool(body.get("stream"))
+
+            if not stream_requested:
+                try:
+                    upstream_resp = await upstream_client.post(req)
+                except UpstreamError as e:
+                    await write_usage(UsageRowPayload(
+                        token_id=token.id, subject=token.subject, session_id=session_id,
+                        provider=route_provider, model_canonical=deployment.canonical,
+                        azure_deployment=deployment.azure_base_url,
+                        status=e.status_code, stream=False, usage=UsageSnapshot(),
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        error_code=e.error_code,
+                    ))
+                    return _error_response(e)
+
+                snap = await _parse_usage_from_body(upstream_resp.content, route_provider)
+                error_code = None
+                if upstream_resp.status_code >= 500:
+                    error_code = "upstream_5xx"
+                elif upstream_resp.status_code >= 400:
+                    error_code = "upstream_4xx"
+                await write_usage(UsageRowPayload(
+                    token_id=token.id, subject=token.subject, session_id=session_id,
+                    provider=route_provider, model_canonical=deployment.canonical,
+                    azure_deployment=deployment.azure_base_url,
+                    status=upstream_resp.status_code, stream=False, usage=snap,
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    error_code=error_code,
+                ))
+                return Response(
+                    content=upstream_resp.content,
+                    status_code=upstream_resp.status_code,
+                    media_type=upstream_resp.headers.get("content-type", "application/json"),
+                )
+
+            # Streaming path
+            ctx = upstream_client.stream(req)
+            upstream_resp = await ctx.__aenter__()
+            if upstream_resp.status_code >= 400:
+                # Read full error body and return non-stream
+                body_bytes = await upstream_resp.aread()
+                await ctx.__aexit__(None, None, None)
+                err_code = "upstream_5xx" if upstream_resp.status_code >= 500 else "upstream_4xx"
+                await write_usage(UsageRowPayload(
+                    token_id=token.id, subject=token.subject, session_id=session_id,
+                    provider=route_provider, model_canonical=deployment.canonical,
+                    azure_deployment=deployment.azure_base_url,
+                    status=upstream_resp.status_code, stream=True, usage=UsageSnapshot(),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    error_code=err_code,
+                ))
+                return Response(content=body_bytes, status_code=upstream_resp.status_code,
+                                media_type=upstream_resp.headers.get("content-type", "application/json"))
+
+            parser = UsageParser.for_provider(route_provider)
+            gen = tee_stream(
+                upstream_resp=upstream_resp, parser=parser,
+                token_id=token.id, subject=token.subject, session_id=session_id,
+                provider=route_provider, model_canonical=deployment.canonical,
+                azure_deployment=deployment.azure_base_url,
+                started_monotonic=started, stream=True,
+            )
+            return StreamingResponse(
+                gen,
+                status_code=upstream_resp.status_code,
+                media_type=upstream_resp.headers.get("content-type", "text/event-stream"),
+            )
+    except (RateLimitError, ConcurrencyError) as e:
+        await write_usage(UsageRowPayload(
+            token_id=token.id, subject=token.subject, session_id=session_id,
+            provider=route_provider, model_canonical=deployment.canonical,
+            azure_deployment=deployment.azure_base_url,
+            status=e.status_code, stream=False, usage=UsageSnapshot(),
+            latency_ms=int((time.monotonic() - started) * 1000),
+            error_code=e.error_code,
+        ))
+        return _error_response(e)
