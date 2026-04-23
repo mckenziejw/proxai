@@ -14,6 +14,7 @@ class TokensScreen(Screen):
         Binding("e", "edit", "Edit"),
         Binding("u", "usage", "Usage"),
         Binding("m", "models", "Models"),
+        Binding("s", "status", "Status"),
         Binding("q", "app.quit", "Quit"),
         Binding("?", "help", "Help"),
     ]
@@ -73,6 +74,10 @@ class TokensScreen(Screen):
     async def action_models(self) -> None:
         from ai_gateway.tui.screens.models import ModelsScreen
         await self.app.push_screen(ModelsScreen())
+
+    async def action_status(self) -> None:
+        from ai_gateway.tui.screens.status import StatusScreen
+        await self.app.push_screen(StatusScreen())
 
     def action_help(self) -> None:
         self.notify("Keys: a add, r revoke, e edit, u usage, m models, q quit")
