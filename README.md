@@ -1,26 +1,264 @@
 # AI Gateway
 
-Proxies OpenAI and Anthropic API calls to Azure Foundry. See
-`docs/superpowers/specs/2026-04-23-ai-gateway-proxy-design.md` for design.
+Self-hosted HTTP gateway that fronts OpenAI- and Anthropic-format API calls and
+forwards them to Azure Foundry using centrally-managed Azure keys. Issues
+per-student bearer tokens, rate-limits and concurrency-caps per token, and
+records every request (including cache hits) to Postgres for billing and
+analytics.
 
-## Development
+Built for hands-on AI training labs where per-student Azure key provisioning
+is operationally untenable and Foundry's aggregate usage telemetry is too
+coarse for cost attribution.
 
-    uv sync --all-extras
-    uv run pytest
+## Features
+
+- **Drop-in API shim.** OpenAI SDKs (`/v1/chat/completions`) and Anthropic SDKs
+  (`/v1/messages`) work unchanged — just point them at the gateway and use a
+  `glk_…` bearer token instead of an Azure or vendor key.
+- **Streaming passthrough.** SSE is forwarded byte-for-byte (`aiter_raw`); a
+  parallel tee parses `usage` events for metering without buffering the
+  response.
+- **Per-token authorization.** Tokens are SHA-256 hashed on insert; an
+  optional per-token model allowlist (empty = any active model) is enforced
+  before the upstream call.
+- **Per-token limits.** Token-bucket RPM + concurrency semaphore per token,
+  configurable at issue time. Overflow returns `429` with `Retry-After`.
+- **Best-effort metering.** Every request writes a `usage_events` row with
+  prompt/completion/cache token counts, latency, status, and error code. DB
+  failures are logged — never surfaced to the client.
+- **Admin TUI.** `gateway-admin` (Textual) for issuing/revoking tokens,
+  managing model deployments, browsing usage, and exporting CSV.
+- **Systemd-native.** Single-process uvicorn with 4 workers, hardened unit
+  file (`ProtectSystem=strict`, `NoNewPrivileges`), alembic migrations in
+  `ExecStartPre`.
+
+## API surface
+
+| Method | Path                       | Notes                                     |
+| ------ | -------------------------- | ----------------------------------------- |
+| POST   | `/v1/messages`             | Anthropic message format. Streaming ok.   |
+| POST   | `/v1/chat/completions`     | OpenAI chat completion format. Streaming ok. |
+| GET    | `/healthz`                 | Liveness. 200 if the process is up.       |
+| GET    | `/readyz`                  | Readiness. 503 if DB unreachable or no active model deployments. |
+| GET    | `/metrics`                 | Prometheus text format.                   |
+
+Auth header: `Authorization: Bearer glk_<base64url>`. Optional
+`X-Lab-Session: <id>` attributes the request to a session for analytics.
+
+Error responses follow the provider's own shape
+(`{"error": {"type": "...", "message": "..."}}`). Status codes:
+
+| Status | When                                                  |
+| ------ | ----------------------------------------------------- |
+| 401    | Missing / malformed / unknown / revoked / expired token |
+| 403    | Model not in the token's allowlist                    |
+| 400    | Model unknown, disabled, or wrong provider format     |
+| 429    | RPM or concurrency limit exceeded                     |
+| 502    | Upstream Azure unreachable or returned an error       |
+| 504    | Upstream timeout                                      |
+| 500    | Internal gateway error                                |
+
+## Quickstart (development)
+
+Prerequisites: Python ≥3.12, [`uv`](https://docs.astral.sh/uv/), Postgres 16.
+
+```bash
+# One-time setup
+createdb gateway
+createdb gateway_test
+uv sync --all-extras
+alembic upgrade head
+
+# Run the server (defaults to 127.0.0.1:8080)
+uv run gateway
+
+# Run the admin TUI (connects to the same DB)
+uv run gateway-admin
+
+# Tests
+GATEWAY_TEST_DB_URL="postgresql+asyncpg://gateway:gateway@localhost/gateway_test" \
+    uv run pytest -v
+```
+
+## Configuration
+
+All runtime settings come from `GATEWAY_*` environment variables
+(`src/ai_gateway/config.py`):
+
+| Variable                                 | Default                                               | Purpose                              |
+| ---------------------------------------- | ----------------------------------------------------- | ------------------------------------ |
+| `GATEWAY_DB_URL`                         | `postgresql+asyncpg://gateway:gateway@localhost/gateway` | Async SQLAlchemy URL                 |
+| `GATEWAY_BIND_HOST`                      | `127.0.0.1`                                           | uvicorn listen address               |
+| `GATEWAY_BIND_PORT`                      | `8080`                                                | uvicorn listen port                  |
+| `GATEWAY_SECRETS_FILE`                   | `/etc/ai-gateway/secrets.env`                         | Azure key file path                  |
+| `GATEWAY_DEFAULT_RPM`                    | `60`                                                  | Default per-token RPM for new tokens |
+| `GATEWAY_DEFAULT_CONCURRENCY`            | `2`                                                   | Default per-token concurrency cap    |
+| `GATEWAY_UPSTREAM_CONNECT_TIMEOUT_S`     | `5.0`                                                 | httpx connect timeout (s)            |
+| `GATEWAY_UPSTREAM_READ_TIMEOUT_S`        | `300.0`                                               | httpx read timeout (s)               |
+| `GATEWAY_METERING_STATEMENT_TIMEOUT_MS`  | `2000`                                                | Postgres statement_timeout for usage writes |
+
+### Azure keys
+
+The secrets file is a plain `KEY=VALUE` list — no shell expansion, no quotes.
+`#` starts a comment. File mode must be `0600`.
+
+```
+AZURE_KEY_CLAUDE_SONNET=...
+AZURE_KEY_GPT4O=...
+```
+
+Key names must match the `azure_key_ref` column on `model_deployments` rows.
+Keys live only in RAM (`app.state.azure_keys`); they are never logged or
+persisted. `systemctl reload ai-gateway` re-reads this file without dropping
+connections.
+
+## Tokens and allowlists
+
+A token is opaque: `glk_` + 32 bytes base64url. The raw value is shown exactly
+once in the TUI when it is created, then discarded; the DB only stores the
+SHA-256 hash.
+
+Each token has:
+
+- `subject` — who/what the token is for (denormalized into every usage row so
+  attribution survives token deletion).
+- `rpm_limit`, `concurrency_limit` — per-token guardrails.
+- An optional **allowlist** of canonical model names. **Empty** allowlist =
+  any active model; non-empty = strict whitelist.
+
+The RPM bucket and concurrency semaphore live in each worker's memory. With
+4 workers, the effective per-token RPM is `4 × rpm_limit` — acceptable as a
+guardrail, not a billing boundary (Azure's own spend cap is the hard limit).
+
+## Metering
+
+Every request that reaches the route handler writes one row to
+`usage_events` (fire-and-forget; the writer runs in a background task with a
+2 s statement timeout). Columns:
+
+| Column               | Notes                                                       |
+| -------------------- | ----------------------------------------------------------- |
+| `ts`                 | Request completion time (indexed DESC)                      |
+| `token_id`, `subject`| Subject is denormalized so analytics survive token deletion |
+| `session_id`         | From `X-Lab-Session`                                        |
+| `provider`           | `openai` or `anthropic`                                     |
+| `model_canonical`, `azure_deployment` | Which model / Azure URL served this         |
+| `status`             | HTTP status returned to client                              |
+| `stream`             | Was this a streaming request                                |
+| `input_tokens`, `output_tokens`       | Prompt / completion token counts            |
+| `cache_read_tokens`, `cache_write_tokens` | Cache hits / writes (Anthropic has both; OpenAI only reports reads) |
+| `latency_ms`         | `time.monotonic()` elapsed                                  |
+| `error_code`         | Short tag for failures (`allowlist_denied`, `rate_limited`, `client_disconnect`, `upstream_stream_error`, …) |
+
+**DB write failures never fail the client request.** They are logged at
+ERROR with the full payload and dropped.
+
+Cache capture:
+
+- OpenAI streams: the gateway injects `stream_options.include_usage: true`
+  (overwriting any `false` the client sent) so the final SSE chunk carries
+  `usage.prompt_tokens_details.cached_tokens`.
+- Anthropic streams: `message_start` carries `cache_read_input_tokens` and
+  `cache_creation_input_tokens`; `message_delta` updates output tokens as the
+  response accrues.
+
+## Admin TUI
+
+`gateway-admin` is a Textual TUI that connects directly to Postgres. SSH is
+the authentication boundary — the TUI has no login of its own.
+
+Default screen is **Tokens**. Global keybinds:
+
+| Key | Action                                       |
+| --- | -------------------------------------------- |
+| `a` | Add a new token (form modal, raw token shown once) |
+| `r` | Revoke selected token                        |
+| `e` | Edit selected token's model allowlist        |
+| `u` | Usage screen (paginated `usage_events`; `x` to export CSV) |
+| `m` | Models screen (`a` add deployment, `t` toggle active) |
+| `s` | Status screen (token counts, active models, top consumers) |
+| `?` | Help                                         |
+| `q` | Quit / back                                  |
+
+## Architecture
+
+```
+            ┌─────────────┐
+Client ───▶ │  FastAPI    │ ──▶ auth ──▶ limits ──▶ upstream ──▶ Azure Foundry
+            │  (4 workers)│       │         │           │
+            └─────────────┘       ▼         ▼           ▼
+                          ┌─────────────────────────────────┐
+                          │          metering (tee)         │
+                          └─────────────────┬───────────────┘
+                                            ▼
+                                        Postgres
+                                            ▲
+                                            │
+                                   gateway-admin (TUI, over SSH)
+```
+
+Per-module layout (`src/ai_gateway/`):
+
+```
+auth/           Bearer token lookup, allowlist, model resolver
+limits/         Token-bucket RPM + concurrency semaphore
+upstream/       httpx client + request builder (header scrub, stream_options injection)
+metering/       SSE parsers (OpenAI, Anthropic), streaming tee, best-effort writer
+routes/         /v1/messages, /v1/chat/completions, ops endpoints; shared _handler
+db/             SQLAlchemy models + Alembic migrations
+tui/            Textual admin app (tokens, models, usage, status, allowlist modal)
+config.py       Settings + Azure key loader
+main.py         FastAPI factory + lifespan
+cli.py          gateway-admin entrypoint
+errors.py       GatewayError hierarchy
+logging_conf.py JSON structured logging
+metrics.py      Prometheus collectors
+```
+
+Non-obvious design points:
+
+- **Best-effort metering.** A DB failure never fails or blocks the proxy
+  request. Writes run in a background task with a 2 s statement timeout.
+- **Raw-body passthrough.** Non-streaming requests forward the client's bytes
+  verbatim. Only streaming OpenAI requests are re-serialized, and only to
+  inject `stream_options`.
+- **`stream_options.include_usage` is forced true** for OpenAI streaming so
+  the gateway can always capture usage, even if the client omitted or
+  disabled it.
+- **Errors go through `routes/_handler.py`, not `HTTPException`.** The
+  handler needs to record a usage row before returning, which
+  `HTTPException` short-circuits.
+
+The authoritative design and sequencing live in `docs/superpowers/` — see
+`specs/2026-04-23-ai-gateway-proxy-design.md` (design) and
+`plans/2026-04-23-ai-gateway-proxy.md` (34-task implementation plan with
+commit messages).
 
 ## Deployment
 
-1. Install the package to `/opt/ai-gateway` with a venv (`uv sync` inside it).
-2. Create `/var/log/ai-gateway` and set ownership: `mkdir -p /var/log/ai-gateway && chown gateway: /var/log/ai-gateway`.
+1. `uv sync` into `/opt/ai-gateway/.venv`.
+2. `mkdir -p /var/log/ai-gateway && chown gateway: /var/log/ai-gateway`.
 3. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
 4. Create `/etc/ai-gateway/gateway.env` with at least `GATEWAY_DB_URL`.
-5. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in Azure keys, `chmod 0600`.
+5. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in
+   Azure keys, `chmod 0600`.
 6. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
+
+The unit runs 4 uvicorn workers as `gateway:gateway`, runs
+`alembic upgrade head` in `ExecStartPre`, and hardens the process with
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, and
+`LimitNOFILE=65536`.
+
+Logs are JSON-structured to `/var/log/ai-gateway/`.
 
 ## Runbook
 
-- **Rotate Azure key:** edit `/etc/ai-gateway/secrets.env`, `systemctl reload ai-gateway`.
-- **Revoke a student token:** `gateway-admin` → Tokens → `r`.
-- **Add a model:** TUI → `m` → `a`.
-- **Retire a model:** TUI → `m` → `t` (toggle active=false).
-- **Diagnose 429s:** TUI → `u` (Usage) → filter by subject → inspect `error_code`.
+- **Rotate an Azure key.** Edit `/etc/ai-gateway/secrets.env`,
+  `systemctl reload ai-gateway`.
+- **Revoke a token.** `gateway-admin` → Tokens → `r`.
+- **Add a model.** `gateway-admin` → Models (`m`) → `a`.
+- **Retire a model.** `gateway-admin` → Models (`m`) → `t` (toggle active).
+- **Diagnose 429s.** `gateway-admin` → Usage (`u`), filter by subject,
+  inspect `error_code` (`rate_limited` vs `concurrency_cap`).
+- **Investigate a slow request.** Check `latency_ms` in `usage_events`; cross-
+  reference the `upstream_latency_seconds` Prometheus histogram.
