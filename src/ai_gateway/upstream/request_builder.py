@@ -94,6 +94,11 @@ def build_upstream_request(
         raise ValueError("openai_direct endpoint_style requires provider=openai")
     if style == "anthropic_direct" and deployment.provider != "anthropic":
         raise ValueError("anthropic_direct endpoint_style requires provider=anthropic")
+    # `azure_foundry` URL composition is `?api-version=...`; without
+    # api_version it produces literal `?api-version=None`.  The DB CHECK
+    # constraint blocks new rows like this, but guard at runtime too.
+    if style == "azure_foundry" and not deployment.api_version:
+        raise ValueError("azure_foundry deployment requires api_version")
 
     key = upstream_keys[deployment.key_ref]
     extra_headers = _auth_headers(

@@ -42,6 +42,23 @@ async def readyz(request: Request):
                     '{"status":"missing_upstream_keys"}',
                     status_code=503, media_type="application/json",
                 )
+            # azure_foundry deployments without api_version produce an
+            # `?api-version=None` upstream URL that Foundry rejects.  The
+            # CHECK constraint added in d5a1f7c20a18 prevents new such rows;
+            # this guard catches legacy rows or out-of-band SQL inserts.
+            azure_no_api_version = sorted({
+                d.canonical for d in active
+                if d.endpoint_style == "azure_foundry" and not d.api_version
+            })
+            if azure_no_api_version:
+                log.warning(
+                    "readyz: azure_foundry deployments missing api_version: %s",
+                    azure_no_api_version,
+                )
+                return Response(
+                    '{"status":"deployment_misconfigured"}',
+                    status_code=503, media_type="application/json",
+                )
             return {"status": "ready"}
     except Exception:
         # Full detail goes to logs; the response stays generic so unauthenticated

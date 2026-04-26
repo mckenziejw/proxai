@@ -230,6 +230,18 @@ def test_unknown_endpoint_style_raises():
             incoming_headers={}, upstream_keys=KEYS,
         )
 
+def test_azure_foundry_without_api_version_raises():
+    """The DB CHECK constraint should keep this from happening, but
+    request_builder rejects the case at runtime as defense-in-depth."""
+    import pytest
+    dep = _dep(endpoint_style="azure_foundry", api_version=None)
+    with pytest.raises(ValueError, match="api_version"):
+        build_upstream_request(
+            deployment=dep, body={"model": "m"},
+            path_tail="/v1/messages",
+            incoming_headers={}, upstream_keys=KEYS,
+        )
+
 # ---------------------------------------------------------------------------
 # Issue 3: compressed SSE protection.  `Accept-Encoding` from the client
 # must be dropped, and the upstream request must always carry

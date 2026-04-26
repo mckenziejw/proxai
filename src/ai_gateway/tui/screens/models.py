@@ -76,12 +76,19 @@ class AddModelModal(Screen):
         if event.button.id == "cancel":
             self.app.pop_screen()
             return
+        api_version = self.query_one("#ver", Input).value.strip() or None
+        endpoint_style = str(self.query_one("#style", Select).value)
+        if endpoint_style == "azure_foundry" and not api_version:
+            self.notify(
+                "api_version is required for azure_foundry deployments",
+                severity="error",
+            )
+            return
         async with db_session.session() as s:
-            api_version = self.query_one("#ver", Input).value.strip() or None
             s.add(ModelDeployment(
                 canonical=self.query_one("#canonical", Input).value.strip(),
                 provider=str(self.query_one("#provider", Select).value),
-                endpoint_style=str(self.query_one("#style", Select).value),
+                endpoint_style=endpoint_style,
                 base_url=self.query_one("#url", Input).value.strip(),
                 api_version=api_version,
                 key_ref=self.query_one("#key", Input).value.strip(),

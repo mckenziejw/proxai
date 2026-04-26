@@ -43,6 +43,11 @@ def downgrade() -> None:
 
     op.drop_column('model_deployments', 'endpoint_style')
     op.alter_column('model_deployments', 'key_ref', new_column_name='azure_key_ref')
+    # The previous schema had `azure_api_version NOT NULL`; direct-provider
+    # rows added since the upgrade may have NULL there.  Backfill with an
+    # empty string before flipping the column back to NOT NULL so the
+    # downgrade doesn't fail with a constraint violation.
+    op.execute("UPDATE model_deployments SET api_version = '' WHERE api_version IS NULL")
     op.alter_column(
         'model_deployments', 'api_version',
         new_column_name='azure_api_version', existing_type=sa.String(length=50),

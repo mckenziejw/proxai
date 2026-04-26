@@ -58,6 +58,10 @@ class ModelDeployment(Base):
             "endpoint_style IN ('azure_foundry', 'openai_direct', 'anthropic_direct')",
             name="ck_model_deployments_endpoint_style",
         ),
+        CheckConstraint(
+            "endpoint_style != 'azure_foundry' OR api_version IS NOT NULL",
+            name="ck_model_deployments_azure_requires_api_version",
+        ),
     )
 
     canonical: Mapped[str] = mapped_column(String(100), primary_key=True)
