@@ -120,15 +120,23 @@ class AddModelModal(Screen):
                 severity="error",
             )
             return
-        async with db_session.session() as s:
-            s.add(ModelDeployment(
-                canonical=canonical,
-                provider=provider,
-                endpoint_style=endpoint_style,
-                base_url=base_url,
-                api_version=api_version,
-                key_ref=key_ref,
-                active=True,
-            ))
-            await s.commit()
+        try:
+            async with db_session.session() as s:
+                s.add(ModelDeployment(
+                    canonical=canonical,
+                    provider=provider,
+                    endpoint_style=endpoint_style,
+                    base_url=base_url,
+                    api_version=api_version,
+                    key_ref=key_ref,
+                    active=True,
+                ))
+                await s.commit()
+        except Exception as e:
+            # Duplicate canonical PK, CHECK violations not caught by
+            # the in-form validators, transient DB outages: surface as
+            # an operator notification instead of letting the
+            # exception unwind through Textual and crash the screen.
+            self.notify(f"failed to add deployment: {e}", severity="error")
+            return
         self.app.pop_screen()
