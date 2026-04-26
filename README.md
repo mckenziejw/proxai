@@ -301,20 +301,26 @@ commit messages).
 ## Deployment
 
 1. `uv sync` into `/opt/ai-gateway/.venv`.
-2. `mkdir -p /var/log/ai-gateway && chown gateway: /var/log/ai-gateway`.
-3. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
-4. Create `/etc/ai-gateway/gateway.env` with at least `GATEWAY_DB_URL`.
-5. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in
+2. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
+3. Copy `ops/gateway.env.example` to `/etc/ai-gateway/gateway.env`,
+   set `GATEWAY_DB_URL`, optionally override `GATEWAY_BIND_HOST`
+   (default `0.0.0.0`), `GATEWAY_BIND_PORT` (default `8080`),
+   `GATEWAY_WORKERS` (default `4`).
+4. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in
    the upstream keys you need (Azure keys, `OPENAI_API_KEY`,
    `ANTHROPIC_API_KEY`), `chmod 0600`.
-6. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
+5. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
 
-The unit runs 4 uvicorn workers as `gateway:gateway`, runs
-`alembic upgrade head` in `ExecStartPre`, and hardens the process with
-`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, and
-`LimitNOFILE=65536`.
+The unit runs `${GATEWAY_WORKERS}` uvicorn workers as `gateway:gateway`,
+runs `alembic upgrade head` in `ExecStartPre`, and hardens the process
+with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+`PrivateTmp`, and `LimitNOFILE=65536`.
 
-Logs are JSON-structured to `/var/log/ai-gateway/`.
+Logs are JSON-structured to **stdout**, captured by systemd into
+journald.  View with `journalctl -u ai-gateway -f`; structured fields
+are searchable via `journalctl -u ai-gateway -o json`.  No file-based
+log rotation is configured; let journald manage retention via
+`journald.conf`.
 
 ## Runbook
 

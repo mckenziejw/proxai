@@ -6,6 +6,11 @@ After=network.target postgresql.service
 Type=simple
 User=gateway
 Group=gateway
+# Sensible defaults for the bind/worker variables.  Listed BEFORE
+# EnvironmentFile= so /etc/ai-gateway/gateway.env can override.
+Environment=GATEWAY_BIND_HOST=0.0.0.0
+Environment=GATEWAY_BIND_PORT=8080
+Environment=GATEWAY_WORKERS=4
 # gateway.env carries non-sensitive GATEWAY_* configuration (DB URL,
 # bind host/port, timeouts).  secrets.env is intentionally NOT loaded
 # via EnvironmentFile=: the app reads it directly into app.state via
@@ -14,21 +19,23 @@ Group=gateway
 # process — defeating the README's "keys live only in RAM" claim.
 EnvironmentFile=/etc/ai-gateway/gateway.env
 # Prometheus multiprocess mode: required because we run uvicorn with
-# `--workers 4`.  Without this, each /metrics scrape only sees one
+# multiple workers.  Without this, each /metrics scrape only sees one
 # worker's counters.  PrivateTmp=true gives each unit a fresh /tmp
 # (cleaned at every start), which doubles as the multiproc dir.
 Environment=PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus-multiproc
 WorkingDirectory=/opt/ai-gateway
 ExecStartPre=/opt/ai-gateway/.venv/bin/alembic -c /opt/ai-gateway/alembic.ini upgrade head
 ExecStartPre=/bin/mkdir -p /tmp/prometheus-multiproc
+# Bind host/port and worker count read from environment (defaults
+# above; override in gateway.env).  The app's logging only writes to
+# stdout — systemd captures it to journald, no log files needed.
 ExecStart=/opt/ai-gateway/.venv/bin/uvicorn ai_gateway.main:build_app --factory \
-    --host 0.0.0.0 --port 8080 --workers 4
+    --host ${GATEWAY_BIND_HOST} --port ${GATEWAY_BIND_PORT} --workers ${GATEWAY_WORKERS}
 Restart=always
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/log/ai-gateway
 PrivateTmp=true
 
 [Install]
