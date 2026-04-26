@@ -1,20 +1,69 @@
-from contextlib import asynccontextmanager
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+"""Async DB session management.
 
-_engine = None
-_sessionmaker = None
+Two surfaces:
+
+- ``DbSession`` — instance-based, owned by a FastAPI app and stored on
+  ``app.state.db``.  This is what the HTTP server uses; it isolates DB
+  state per app instance so one app's shutdown can't dispose another
+  app's engine.
+
+- ``init(url)`` / ``session()`` / ``sessionmaker()`` — legacy module-level
+  shims that operate on a process-default ``DbSession``.  These exist for
+  single-process consumers (the TUI, the test conftest fixtures) where
+  isolation is not a concern.  The HTTP server should NOT call these.
+"""
+from contextlib import asynccontextmanager
+from sqlalchemy.ext.asyncio import (
+    AsyncSession, async_sessionmaker, create_async_engine,
+)
+
+
+class DbSession:
+    """Wraps an async engine + sessionmaker for one app instance."""
+
+    def __init__(self, db_url: str) -> None:
+        self._engine = create_async_engine(
+            db_url, pool_pre_ping=True, pool_size=10, max_overflow=10,
+        )
+        self._sm = async_sessionmaker(
+            self._engine, expire_on_commit=False, class_=AsyncSession,
+        )
+
+    @property
+    def sessionmaker(self) -> async_sessionmaker[AsyncSession]:
+        return self._sm
+
+    @asynccontextmanager
+    async def session(self):
+        async with self._sm() as s:
+            yield s
+
+    async def dispose(self) -> None:
+        await self._engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Legacy process-singleton API (TUI, tests).  Do not use from the HTTP server.
+# ---------------------------------------------------------------------------
+
+_default: DbSession | None = None
+
 
 def init(db_url: str) -> None:
-    global _engine, _sessionmaker
-    _engine = create_async_engine(db_url, pool_pre_ping=True, pool_size=10, max_overflow=10)
-    _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False, class_=AsyncSession)
+    """Initialise the process-default DbSession.  Used by the TUI and tests."""
+    global _default
+    _default = DbSession(db_url)
+
 
 def sessionmaker() -> async_sessionmaker[AsyncSession]:
-    if _sessionmaker is None:
+    if _default is None:
         raise RuntimeError("DB session not initialized; call db.session.init(url) first")
-    return _sessionmaker
+    return _default.sessionmaker
+
 
 @asynccontextmanager
 async def session():
-    async with sessionmaker()() as s:
+    if _default is None:
+        raise RuntimeError("DB session not initialized; call db.session.init(url) first")
+    async with _default.session() as s:
         yield s

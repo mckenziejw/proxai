@@ -4,10 +4,10 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from ai_gateway.config import Settings, load_upstream_keys
 from ai_gateway.db import ModelDeployment
-from ai_gateway.db import session as db_session
-from ai_gateway.upstream import client as upstream_client
-from ai_gateway.metering import writer as metering_writer
-from ai_gateway.metering.writer import wait_pending
+from ai_gateway.db.session import DbSession
+from ai_gateway.limits.gate import Limiter
+from ai_gateway.metering.writer import MeteringWriter
+from ai_gateway.upstream.client import UpstreamClient
 from ai_gateway.routes import ops
 from ai_gateway.logging_conf import configure as configure_logging
 
@@ -24,7 +24,7 @@ async def _warn_on_missing_upstream_keys(app: FastAPI) -> None:
     process as not-ready until the operator fixes secrets.env.
     """
     try:
-        async with db_session.session() as s:
+        async with app.state.db.session() as s:
             active = (await s.execute(
                 select(ModelDeployment).where(ModelDeployment.active == True)  # noqa: E712
             )).scalars().all()
@@ -43,20 +43,37 @@ async def _warn_on_missing_upstream_keys(app: FastAPI) -> None:
         )
 
 
-@asynccontextmanager
-async def _lifespan(app: FastAPI):
-    await _warn_on_missing_upstream_keys(app)
-    yield
-    await wait_pending()
-    await upstream_client.close()
-
 def build_app(settings: Settings | None = None) -> FastAPI:
+    """Construct a FastAPI app with all per-app dependencies on app.state.
+
+    Each app owns its own DbSession, UpstreamClient, MeteringWriter, and
+    Limiter; the lifespan close hook disposes them.  No module-global
+    state, so two apps in one process cannot break each other's
+    connections, pending tasks, or rate-limit buckets.
+    """
     settings = settings or Settings()
     configure_logging()
-    db_session.init(settings.db_url)
-    upstream_client.init(settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s)
-    metering_writer.configure_default_statement_timeout(settings.metering_statement_timeout_ms)
+
+    db = DbSession(settings.db_url)
+    upstream = UpstreamClient(
+        settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s,
+    )
+    metering = MeteringWriter(db, settings.metering_statement_timeout_ms)
+    limiter = Limiter()
+
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI):
+        await _warn_on_missing_upstream_keys(app)
+        yield
+        await metering.wait_pending()
+        await upstream.close()
+        await db.dispose()
+
     app = FastAPI(title="ai-gateway", lifespan=_lifespan)
+    app.state.db = db
+    app.state.upstream = upstream
+    app.state.metering = metering
+    app.state.limiter = limiter
     app.state.upstream_keys = load_upstream_keys(settings.secrets_file)
     app.state.settings = settings
     app.include_router(ops.router)
@@ -64,6 +81,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(messages_route.router)
     app.include_router(chat_route.router)
     return app
+
 
 def run() -> None:
     import uvicorn

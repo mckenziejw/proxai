@@ -104,33 +104,46 @@ async def test_under_limit_strings_pass_through_unchanged():
 
 
 @pytest.mark.asyncio
-async def test_configured_default_statement_timeout_is_used(session, db_inited, monkeypatch):
-    """schedule_usage with no override must use the value set by
-    configure_default_statement_timeout — wire-through for
-    GATEWAY_METERING_STATEMENT_TIMEOUT_MS."""
+async def test_configured_default_statement_timeout_is_used():
+    """`configure_default_statement_timeout` must update the legacy default
+    writer's `_timeout_ms` — wire-through for GATEWAY_METERING_STATEMENT_TIMEOUT_MS."""
     from ai_gateway.metering import writer as w
-
-    captured: list[int] = []
-
-    real_write_usage = w.write_usage
-
-    async def spy(payload, *, statement_timeout_ms=None):
-        captured.append(statement_timeout_ms if statement_timeout_ms is not None
-                        else w._default_statement_timeout_ms)
-        await real_write_usage(payload, statement_timeout_ms=statement_timeout_ms)
-
-    monkeypatch.setattr(w, "write_usage", spy)
-
-    w.configure_default_statement_timeout(7777)
+    default = w._get_default()
+    original = default._timeout_ms
     try:
-        schedule_usage(UsageRowPayload(
-            token_id=None, subject="s", session_id=None,
-            provider="anthropic", model_canonical="m", upstream_url=None,
-            status=200, stream=False, usage=UsageSnapshot(),
-            latency_ms=1, error_code=None,
-        ))
-        await wait_pending()
+        w.configure_default_statement_timeout(7777)
+        assert default._timeout_ms == 7777
     finally:
-        w.configure_default_statement_timeout(2000)  # restore default
+        w.configure_default_statement_timeout(original)
 
-    assert captured == [7777]
+
+@pytest.mark.asyncio
+async def test_per_app_writer_owns_its_pending_set(session, db_inited):
+    """A MeteringWriter instance must hold its own pending-task set, so
+    one app's wait_pending() doesn't block on another app's tasks (the
+    motivation behind the issue 2 refactor)."""
+    from ai_gateway.metering.writer import MeteringWriter
+    from ai_gateway.db.session import DbSession
+
+    writer_a = MeteringWriter(DbSession(
+        # use the same test DB; we just want to verify the pending sets
+        # are independent, not actually run two engines
+        "postgresql+asyncpg://gateway:gateway@localhost/gateway_test",
+    ))
+    writer_b = MeteringWriter(DbSession(
+        "postgresql+asyncpg://gateway:gateway@localhost/gateway_test",
+    ))
+    payload = UsageRowPayload(
+        token_id=None, subject="iso", session_id=None,
+        provider="anthropic", model_canonical="m", upstream_url=None,
+        status=200, stream=False, usage=UsageSnapshot(input_tokens=1, output_tokens=1),
+        latency_ms=1, error_code=None,
+    )
+    writer_a.schedule(payload)
+    # writer_b has no pending tasks yet — its set is independent.
+    assert len(writer_b._pending) == 0
+    assert len(writer_a._pending) == 1
+    await writer_a.wait_pending()
+    await writer_b.wait_pending()  # no-op
+    await writer_a._db.dispose()
+    await writer_b._db.dispose()

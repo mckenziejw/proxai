@@ -6,22 +6,17 @@ from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 from ai_gateway.auth.authenticate import authenticate
 from ai_gateway.auth.resolver import resolve_model
-from ai_gateway.db import session as db_session
 from ai_gateway.errors import (
     ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
 )
-from ai_gateway.limits.gate import Limiter
 from ai_gateway.metering.parsers import UsageParser
 from ai_gateway.metering.snapshot import UsageSnapshot
 from ai_gateway.metering.tee import tee_stream
-from ai_gateway.metering.writer import UsageRowPayload, schedule_usage
+from ai_gateway.metering.writer import UsageRowPayload
 from ai_gateway.metrics import REQUEST_COUNT, UPSTREAM_LATENCY, INFLIGHT, RATE_LIMIT_HITS
-from ai_gateway.upstream import client as upstream_client
 from ai_gateway.upstream.request_builder import build_upstream_request
 
 log = logging.getLogger(__name__)
-
-_limiter = Limiter()
 
 def _error_response(e: GatewayError) -> Response:
     body = {"error": {"type": type(e).__name__, "message": str(e)}}
@@ -61,6 +56,16 @@ async def handle(
     started = time.monotonic()
     session_id = request.headers.get("X-Lab-Session")
 
+    # Per-app dependencies — all owned by build_app() and stored on
+    # app.state.  Reading them here (rather than via module globals)
+    # means a second app in the same process can't disturb this one's
+    # DB engine, upstream client, limiter, or metering pending set.
+    app_state = request.app.state
+    db = app_state.db
+    upstream = app_state.upstream
+    metering = app_state.metering
+    limiter = app_state.limiter
+
     # Initialize all locals at the top so catch-all can reference them safely.
     token = None
     body: dict = {}
@@ -76,7 +81,7 @@ async def handle(
         try:
             # Auth + model resolution (share one DB session)
             try:
-                async with db_session.session() as s:
+                async with db.session() as s:
                     token = await authenticate(request.headers.get("authorization"), session=s)
                     raw_body = await request.body()
                     try:
@@ -109,7 +114,7 @@ async def handle(
                 # `body` may be a non-dict here (the type check raises
                 # ModelError mid-parse), so guard the .get() call.
                 fb_model = body.get("model", "") if isinstance(body, dict) else ""
-                schedule_usage(UsageRowPayload(
+                metering.schedule(UsageRowPayload(
                     token_id=token.id if token else None,
                     subject=token.subject if token else None,
                     session_id=session_id,
@@ -125,10 +130,10 @@ async def handle(
 
             # Limits — acquire slot + rpm
             try:
-                await _limiter.acquire(token)
+                await limiter.acquire(token)
                 slot_held = True
             except (RateLimitError, ConcurrencyError) as e:
-                schedule_usage(UsageRowPayload(
+                metering.schedule(UsageRowPayload(
                     token_id=token.id, subject=token.subject, session_id=session_id,
                     provider=route_provider, model_canonical=deployment.canonical,
                     upstream_url=deployment.base_url,
@@ -168,9 +173,9 @@ async def handle(
                         )
                         error_code = "deployment_misconfigured"
                         public_msg = "deployment is misconfigured"
-                    await _limiter.release(token)
+                    await limiter.release(token)
                     slot_held = False
-                    schedule_usage(UsageRowPayload(
+                    metering.schedule(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
                         upstream_url=deployment.base_url,
@@ -187,9 +192,9 @@ async def handle(
 
                 if not stream_requested:
                     try:
-                        upstream_resp = await upstream_client.post(req)
+                        upstream_resp = await upstream.post(req)
                     except UpstreamError as e:
-                        schedule_usage(UsageRowPayload(
+                        metering.schedule(UsageRowPayload(
                             token_id=token.id, subject=token.subject, session_id=session_id,
                             provider=route_provider, model_canonical=deployment.canonical,
                             upstream_url=deployment.base_url,
@@ -206,7 +211,7 @@ async def handle(
                         error_code = "upstream_5xx"
                     elif upstream_resp.status_code >= 400:
                         error_code = "upstream_4xx"
-                    schedule_usage(UsageRowPayload(
+                    metering.schedule(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
                         upstream_url=deployment.base_url,
@@ -227,10 +232,10 @@ async def handle(
                 # startup must be mapped to 502/504 with a usage row, just
                 # like the non-streaming `post()` path above.
                 try:
-                    ctx = upstream_client.stream(req)
+                    ctx = upstream.stream(req)
                     upstream_resp = await ctx.__aenter__()
                 except UpstreamError as e:
-                    schedule_usage(UsageRowPayload(
+                    metering.schedule(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
                         upstream_url=deployment.base_url,
@@ -245,7 +250,7 @@ async def handle(
                     body_bytes = await upstream_resp.aread()
                     await ctx.__aexit__(None, None, None)
                     err_code = "upstream_5xx" if upstream_resp.status_code >= 500 else "upstream_4xx"
-                    schedule_usage(UsageRowPayload(
+                    metering.schedule(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
                         upstream_url=deployment.base_url,
@@ -270,7 +275,7 @@ async def handle(
                 _path_tail_ref = path_tail
 
                 async def _on_finish() -> None:
-                    await _limiter.release(_token_ref)
+                    await limiter.release(_token_ref)
                     INFLIGHT.labels(route=_path_tail_ref).dec()
 
                 gen = tee_stream(
@@ -281,6 +286,7 @@ async def handle(
                     upstream_url=deployment.base_url,
                     started_monotonic=started, stream=True,
                     on_finish=_on_finish,
+                    metering=metering,
                 )
                 # Hand off lifecycle to tee — do NOT release the slot or decrement
                 # INFLIGHT in the outer finally.
@@ -298,7 +304,7 @@ async def handle(
                 # (tee's on_finish owns it). Also skip if slot_held is already False —
                 # the misconfigured_key branch already released it.
                 if slot_held and not deferred_inflight_release:
-                    await _limiter.release(token)
+                    await limiter.release(token)
                     slot_held = False
 
         except GatewayError:
@@ -306,14 +312,14 @@ async def handle(
         except Exception:
             log.exception("unexpected handler error")
             if slot_held:
-                await _limiter.release(token)
+                await limiter.release(token)
                 slot_held = False
             # `body` is guaranteed to be a dict by the parse-and-type-check
             # above, but defensive isinstance keeps the catch-all from
             # turning into its own AttributeError if a future bug skips that
             # validation.
             fallback_model = body.get("model", "") if isinstance(body, dict) else ""
-            schedule_usage(UsageRowPayload(
+            metering.schedule(UsageRowPayload(
                 token_id=token.id if token else None,
                 subject=token.subject if token else None,
                 session_id=session_id,

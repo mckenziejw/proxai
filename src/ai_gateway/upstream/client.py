@@ -1,11 +1,16 @@
 # src/ai_gateway/upstream/client.py
+"""Per-app httpx upstream client.
+
+Owned by ``build_app()`` and stored on ``app.state.upstream``.  The
+lifespan close hook calls ``UpstreamClient.close()`` on this instance
+only — no module-global state, so two apps in one process can no longer
+close each other's clients.
+"""
 import json
 from contextlib import asynccontextmanager
 import httpx
 from ai_gateway.errors import UpstreamError
 from ai_gateway.upstream.request_builder import UpstreamRequest
-
-_client: httpx.AsyncClient | None = None
 
 
 def _err_body(message: str) -> bytes:
@@ -17,24 +22,6 @@ def _err_body(message: str) -> bytes:
     """
     return json.dumps({"error": {"type": "UpstreamError", "message": message}}).encode()
 
-
-def init(connect_timeout_s: float = 5.0, read_timeout_s: float = 300.0) -> None:
-    global _client
-    _client = httpx.AsyncClient(
-        timeout=httpx.Timeout(connect=connect_timeout_s, read=read_timeout_s, write=30.0, pool=30.0),
-        http2=True,
-    )
-
-async def close() -> None:
-    global _client
-    if _client is not None:
-        await _client.aclose()
-        _client = None
-
-def _client_or_raise() -> httpx.AsyncClient:
-    if _client is None:
-        raise RuntimeError("upstream client not initialized")
-    return _client
 
 def _build_kwargs(req: UpstreamRequest) -> dict:
     """Return kwargs for httpx POST: either content= or json= depending on UpstreamRequest."""
@@ -55,33 +42,48 @@ def _build_kwargs(req: UpstreamRequest) -> dict:
 #   all classified as 502 because they indicate the upstream connection
 #   itself failed, not a programmer error in the gateway.
 
-async def post(req: UpstreamRequest) -> httpx.Response:
-    try:
-        return await _client_or_raise().post(req.url, **_build_kwargs(req))
-    except httpx.TimeoutException as e:
-        raise UpstreamError(
-            504, _err_body("upstream timeout"),
-            error_code="upstream_unreachable",
-        ) from e
-    except httpx.TransportError as e:
-        raise UpstreamError(
-            502, _err_body(f"upstream transport error: {e!s}"),
-            error_code="upstream_unreachable",
-        ) from e
 
-@asynccontextmanager
-async def stream(req: UpstreamRequest):
-    c = _client_or_raise()
-    try:
-        async with c.stream("POST", req.url, **_build_kwargs(req)) as resp:
-            yield resp
-    except httpx.TimeoutException as e:
-        raise UpstreamError(
-            504, _err_body("upstream timeout"),
-            error_code="upstream_unreachable",
-        ) from e
-    except httpx.TransportError as e:
-        raise UpstreamError(
-            502, _err_body(f"upstream transport error: {e!s}"),
-            error_code="upstream_unreachable",
-        ) from e
+class UpstreamClient:
+    """Per-app wrapper around httpx.AsyncClient."""
+
+    def __init__(self, connect_timeout_s: float = 5.0, read_timeout_s: float = 300.0) -> None:
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=connect_timeout_s, read=read_timeout_s,
+                write=30.0, pool=30.0,
+            ),
+            http2=True,
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    async def post(self, req: UpstreamRequest) -> httpx.Response:
+        try:
+            return await self._client.post(req.url, **_build_kwargs(req))
+        except httpx.TimeoutException as e:
+            raise UpstreamError(
+                504, _err_body("upstream timeout"),
+                error_code="upstream_unreachable",
+            ) from e
+        except httpx.TransportError as e:
+            raise UpstreamError(
+                502, _err_body(f"upstream transport error: {e!s}"),
+                error_code="upstream_unreachable",
+            ) from e
+
+    @asynccontextmanager
+    async def stream(self, req: UpstreamRequest):
+        try:
+            async with self._client.stream("POST", req.url, **_build_kwargs(req)) as resp:
+                yield resp
+        except httpx.TimeoutException as e:
+            raise UpstreamError(
+                504, _err_body("upstream timeout"),
+                error_code="upstream_unreachable",
+            ) from e
+        except httpx.TransportError as e:
+            raise UpstreamError(
+                502, _err_body(f"upstream transport error: {e!s}"),
+                error_code="upstream_unreachable",
+            ) from e

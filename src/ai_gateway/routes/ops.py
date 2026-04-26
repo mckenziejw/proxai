@@ -4,7 +4,6 @@ from fastapi import APIRouter, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import select, text
 from ai_gateway.db import ModelDeployment
-from ai_gateway.db import session as db_session
 from ai_gateway.upstream.request_builder import validate_deployment
 
 log = logging.getLogger(__name__)
@@ -18,7 +17,7 @@ async def healthz():
 @router.get("/readyz")
 async def readyz(request: Request):
     try:
-        async with db_session.session() as s:
+        async with request.app.state.db.session() as s:
             await s.execute(text("SELECT 1"))
             active = (await s.execute(
                 select(ModelDeployment).where(ModelDeployment.active == True)  # noqa: E712

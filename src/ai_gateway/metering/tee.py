@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from uuid import UUID
 import httpx
 from ai_gateway.metering.parsers import UsageParser
-from ai_gateway.metering.writer import UsageRowPayload, write_usage
+from ai_gateway.metering.writer import MeteringWriter, UsageRowPayload, write_usage
 
 log = logging.getLogger(__name__)
 
@@ -16,6 +16,7 @@ async def tee_stream(
     started_monotonic: float, stream: bool,
     upstream_ctx=None,
     on_finish: Callable[[], Awaitable[None]] | None = None,
+    metering: MeteringWriter | None = None,
 ):
     """Async generator that forwards raw bytes from *upstream_resp* to the
     caller while feeding them to *parser* and writing a usage row on exit.
@@ -69,12 +70,19 @@ async def tee_stream(
             except Exception:
                 log.exception("tee_stream on_finish raised; ignoring")
 
-        # write_usage swallows its own DB errors and never raises.
-        await write_usage(UsageRowPayload(
+        # The write swallows its own DB errors and never raises.
+        # Use the per-app writer when supplied (server path); otherwise
+        # fall back to the legacy module-level shim for unit tests that
+        # don't construct a MeteringWriter.
+        payload = UsageRowPayload(
             token_id=token_id, subject=subject, session_id=session_id,
             provider=provider, model_canonical=model_canonical,
             upstream_url=upstream_url, status=status, stream=stream,
             usage=parser.snapshot(),
             latency_ms=int((time.monotonic() - started_monotonic) * 1000),
             error_code=error_code,
-        ))
+        )
+        if metering is not None:
+            await metering.write(payload)
+        else:
+            await write_usage(payload)
