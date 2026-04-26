@@ -17,6 +17,7 @@ async def tee_stream(
     upstream_ctx=None,
     on_finish: Callable[[], Awaitable[None]] | None = None,
     metering: MeteringWriter | None = None,
+    initial_status: int = 200,
 ):
     """Async generator that forwards raw bytes from *upstream_resp* to the
     caller while feeding them to *parser* and writing a usage row on exit.
@@ -33,15 +34,24 @@ async def tee_stream(
         Optional async callback invoked *after* the connection is closed but
         *before* ``write_usage``.  If it raises, the exception is logged and
         swallowed so that the usage row is still written.
+    initial_status:
+        The HTTP status the client already saw in the response headers.
+        Recorded in the usage row regardless of how the stream ends —
+        mid-stream failures get tagged via `error_code` instead of
+        rewriting `status`, so analytics can never disagree with what
+        the client observed.
     """
-    status = 200
+    status = initial_status
     error_code: str | None = None
     try:
         async for raw in upstream_resp.aiter_raw():
             parser.feed(raw)
             yield raw
     except (httpx.StreamError, httpx.TransportError):
-        status = 502
+        # Don't overwrite `status` — the client already received headers
+        # with `initial_status` and is now seeing a truncated body.  The
+        # error_code captures the truncation; a separate analytics field
+        # could surface it in the future without re-purposing `status`.
         error_code = "upstream_stream_error"
         raise
     except asyncio.CancelledError:

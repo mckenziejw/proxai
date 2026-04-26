@@ -335,6 +335,7 @@ async def handle(
                     started_monotonic=started, stream=True,
                     on_finish=_on_finish,
                     metering=metering,
+                    initial_status=upstream_resp.status_code,
                 )
                 # Hand off lifecycle to tee — do NOT release the slot or decrement
                 # INFLIGHT in the outer finally.

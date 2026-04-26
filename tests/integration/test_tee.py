@@ -45,6 +45,10 @@ async def test_forwards_and_parses_then_writes(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_upstream_stream_error_recorded(monkeypatch):
+    """Mid-stream upstream failure must keep the client-visible status
+    (initial_status, e.g. 200) in the usage row and only record the
+    truncation via error_code.  Rewriting status to 502 here would make
+    usage_events disagree with what the client actually saw."""
     writes = []
     async def fake_write(p, **kw): writes.append(p)
     monkeypatch.setattr("ai_gateway.metering.tee.write_usage", fake_write)
@@ -57,13 +61,16 @@ async def test_upstream_stream_error_recorded(monkeypatch):
         token_id=None, subject=None, session_id=None,
         provider="anthropic", model_canonical="m", upstream_url="u",
         started_monotonic=0.0, stream=True,
+        initial_status=200,
     )
     collected = []
     with pytest.raises(Exception):
         async for c in gen:
             collected.append(c)
     assert writes[0].error_code == "upstream_stream_error"
-    assert writes[0].status == 502
+    # Client received 200 in headers; usage row preserves that.  The
+    # mid-stream failure is captured exclusively via error_code.
+    assert writes[0].status == 200
 
 @pytest.mark.asyncio
 async def test_client_disconnect_recorded(monkeypatch):
