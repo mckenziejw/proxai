@@ -1,10 +1,10 @@
 from textual.app import ComposeResult
 from textual.screen import Screen
-from textual.widgets import DataTable, Header, Footer, Input, Button, Label
+from textual.widgets import DataTable, Header, Footer, Input, Button, Label, Select
 from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
 from ai_gateway.db import session as db_session
-from ai_gateway.db import ModelDeployment
+from ai_gateway.db import ModelDeployment, ENDPOINT_STYLES
 from ai_gateway.tui import queries
 
 class ModelsScreen(Screen):
@@ -59,9 +59,9 @@ class AddModelModal(Screen):
             Label("New model deployment"),
             Input(placeholder="canonical (e.g. claude-sonnet-4-6)", id="canonical"),
             Input(placeholder="provider (openai/anthropic)", id="provider"),
-            Input(
-                placeholder="endpoint_style (azure_foundry/openai_direct/anthropic_direct)",
-                id="style",
+            Select(
+                [(s, s) for s in ENDPOINT_STYLES],
+                id="style", prompt="endpoint_style", value=ENDPOINT_STYLES[0],
             ),
             Input(placeholder="base_url", id="url"),
             Input(placeholder="api_version (Azure only; blank for direct)", id="ver"),
@@ -78,7 +78,7 @@ class AddModelModal(Screen):
             s.add(ModelDeployment(
                 canonical=self.query_one("#canonical", Input).value.strip(),
                 provider=self.query_one("#provider", Input).value.strip(),
-                endpoint_style=self.query_one("#style", Input).value.strip(),
+                endpoint_style=str(self.query_one("#style", Select).value),
                 base_url=self.query_one("#url", Input).value.strip(),
                 api_version=api_version,
                 key_ref=self.query_one("#key", Input).value.strip(),

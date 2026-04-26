@@ -1,4 +1,5 @@
 # src/ai_gateway/upstream/request_builder.py
+import json as _json
 from dataclasses import dataclass, field
 from copy import deepcopy
 from urllib.parse import urlencode
@@ -24,6 +25,34 @@ def _merged_headers(incoming: dict[str, str], extra: dict[str, str]) -> dict[str
     out.update(extra)
     return out
 
+
+def _auth_headers(
+    *, endpoint_style: str, provider: str, key: str, incoming_headers: dict[str, str],
+) -> dict[str, str]:
+    if endpoint_style == "azure_foundry":
+        if provider == "openai":
+            return {"api-key": key}
+        return {
+            "x-api-key": key,
+            "anthropic-version": incoming_headers.get("anthropic-version", "2023-06-01"),
+        }
+    if endpoint_style == "openai_direct":
+        return {"Authorization": f"Bearer {key}"}
+    if endpoint_style == "anthropic_direct":
+        return {
+            "x-api-key": key,
+            "anthropic-version": incoming_headers.get("anthropic-version", "2023-06-01"),
+        }
+    raise ValueError(f"unsupported endpoint_style: {endpoint_style!r}")
+
+
+def _compose_url(deployment: ModelDeployment, path_tail: str) -> str:
+    base = deployment.base_url.rstrip("/")
+    if deployment.endpoint_style == "azure_foundry":
+        return base + path_tail + "?" + urlencode({"api-version": deployment.api_version})
+    return base + path_tail
+
+
 def build_upstream_request(
     *,
     deployment: ModelDeployment,
@@ -36,10 +65,21 @@ def build_upstream_request(
     if deployment.key_ref not in upstream_keys:
         raise KeyError(f"upstream key ref {deployment.key_ref!r} not loaded")
 
+    # Reject provider/style mismatches that would never produce a working request.
+    style = deployment.endpoint_style
+    if style == "openai_direct" and deployment.provider != "openai":
+        raise ValueError("openai_direct endpoint_style requires provider=openai")
+    if style == "anthropic_direct" and deployment.provider != "anthropic":
+        raise ValueError("anthropic_direct endpoint_style requires provider=anthropic")
+
     key = upstream_keys[deployment.key_ref]
+    extra_headers = _auth_headers(
+        endpoint_style=style, provider=deployment.provider,
+        key=key, incoming_headers=incoming_headers,
+    )
+    headers = _merged_headers(incoming_headers, extra_headers)
 
     if deployment.provider == "openai":
-        headers = _merged_headers(incoming_headers, {"api-key": key})
         if body.get("stream") is True:
             # Must inject stream_options.include_usage — serialize via json_body
             body_copy = deepcopy(body)
@@ -50,31 +90,17 @@ def build_upstream_request(
             json_body = body_copy
             effective_raw_body = None
         else:
-            # Passthrough: send raw bytes as-is
             json_body = None
-            effective_raw_body = raw_body if raw_body is not None else None
-            # Fall back to serializing the dict if no raw bytes provided
-            if effective_raw_body is None:
-                import json as _json
-                effective_raw_body = _json.dumps(body).encode()
+            effective_raw_body = raw_body if raw_body is not None else _json.dumps(body).encode()
     elif deployment.provider == "anthropic":
-        # Azure Foundry's Anthropic-native endpoint accepts x-api-key.
-        headers = _merged_headers(incoming_headers, {
-            "x-api-key": key,
-            "anthropic-version": incoming_headers.get("anthropic-version", "2023-06-01"),
-        })
-        # Passthrough: send raw bytes as-is
         json_body = None
-        effective_raw_body = raw_body if raw_body is not None else None
-        if effective_raw_body is None:
-            import json as _json
-            effective_raw_body = _json.dumps(body).encode()
+        effective_raw_body = raw_body if raw_body is not None else _json.dumps(body).encode()
     else:
         raise ValueError(f"unsupported provider: {deployment.provider}")
 
-    url = (
-        deployment.base_url.rstrip("/")
-        + path_tail
-        + "?" + urlencode({"api-version": deployment.api_version})
+    return UpstreamRequest(
+        url=_compose_url(deployment, path_tail),
+        headers=headers,
+        json_body=json_body,
+        raw_body=effective_raw_body,
     )
-    return UpstreamRequest(url=url, headers=headers, json_body=json_body, raw_body=effective_raw_body)

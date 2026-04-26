@@ -2,12 +2,14 @@
 from ai_gateway.upstream.request_builder import build_upstream_request
 from ai_gateway.db import ModelDeployment
 
-def _dep(provider="anthropic"):
+def _dep(provider="anthropic", endpoint_style="azure_foundry", base_url=None, api_version="2024-05-01"):
+    if base_url is None:
+        base_url = "https://foundry.example/anthropic/deployments/m"
     return ModelDeployment(
         canonical="m", provider=provider,
-        endpoint_style="azure_foundry",
-        base_url="https://foundry.example/anthropic/deployments/m",
-        api_version="2024-05-01",
+        endpoint_style=endpoint_style,
+        base_url=base_url,
+        api_version=api_version,
         key_ref="K_EAST", active=True,
     )
 
@@ -120,3 +122,110 @@ def test_openai_streaming_uses_json_body_not_raw():
     assert req.json_body is not None
     assert req.json_body["stream_options"] == {"include_usage": True}
     assert req.raw_body is None
+
+# ---------------------------------------------------------------------------
+# endpoint_style: openai_direct
+# ---------------------------------------------------------------------------
+
+def test_openai_direct_url_and_auth():
+    raw = b'{"model": "gpt-4o", "messages": []}'
+    dep = _dep(
+        provider="openai", endpoint_style="openai_direct",
+        base_url="https://api.openai.com/v1", api_version=None,
+    )
+    req = build_upstream_request(
+        deployment=dep,
+        body={"model": "gpt-4o", "messages": []},
+        path_tail="/chat/completions",
+        incoming_headers={"content-type": "application/json"},
+        upstream_keys=KEYS,
+        raw_body=raw,
+    )
+    # No api-version query param; URL is base_url + path_tail unchanged.
+    assert req.url == "https://api.openai.com/v1/chat/completions"
+    assert req.headers.get("Authorization") == "Bearer secret-value"
+    # Azure-style header must NOT be set on direct
+    assert "api-key" not in req.headers
+    assert req.raw_body == raw
+    assert req.json_body is None
+
+def test_openai_direct_streaming_still_injects_stream_options():
+    """Wire-format quirks (stream_options) are independent of endpoint_style."""
+    dep = _dep(
+        provider="openai", endpoint_style="openai_direct",
+        base_url="https://api.openai.com/v1", api_version=None,
+    )
+    req = build_upstream_request(
+        deployment=dep,
+        body={"model": "gpt-4o", "stream": True, "messages": []},
+        path_tail="/chat/completions",
+        incoming_headers={},
+        upstream_keys=KEYS,
+    )
+    assert req.json_body["stream_options"] == {"include_usage": True}
+
+# ---------------------------------------------------------------------------
+# endpoint_style: anthropic_direct
+# ---------------------------------------------------------------------------
+
+def test_anthropic_direct_url_and_auth():
+    raw = b'{"model": "claude-sonnet-4-5", "messages": [], "max_tokens": 10}'
+    dep = _dep(
+        provider="anthropic", endpoint_style="anthropic_direct",
+        base_url="https://api.anthropic.com", api_version=None,
+    )
+    req = build_upstream_request(
+        deployment=dep,
+        body={"model": "claude-sonnet-4-5", "messages": [], "max_tokens": 10},
+        path_tail="/v1/messages",
+        incoming_headers={},
+        upstream_keys=KEYS,
+        raw_body=raw,
+    )
+    assert req.url == "https://api.anthropic.com/v1/messages"
+    assert req.headers.get("x-api-key") == "secret-value"
+    assert req.headers.get("anthropic-version") == "2023-06-01"
+    assert "Authorization" not in req.headers
+    assert req.raw_body == raw
+    assert req.json_body is None
+
+def test_anthropic_direct_passes_through_client_anthropic_version():
+    dep = _dep(
+        provider="anthropic", endpoint_style="anthropic_direct",
+        base_url="https://api.anthropic.com", api_version=None,
+    )
+    req = build_upstream_request(
+        deployment=dep,
+        body={"model": "m", "max_tokens": 1},
+        path_tail="/v1/messages",
+        incoming_headers={"anthropic-version": "2024-10-22"},
+        upstream_keys=KEYS,
+    )
+    assert req.headers["anthropic-version"] == "2024-10-22"
+
+# ---------------------------------------------------------------------------
+# endpoint_style validation
+# ---------------------------------------------------------------------------
+
+def test_provider_style_mismatch_raises():
+    import pytest
+    dep = _dep(
+        provider="openai", endpoint_style="anthropic_direct",
+        base_url="https://api.anthropic.com", api_version=None,
+    )
+    with pytest.raises(ValueError, match="anthropic_direct"):
+        build_upstream_request(
+            deployment=dep, body={"model": "m"},
+            path_tail="/v1/messages",
+            incoming_headers={}, upstream_keys=KEYS,
+        )
+
+def test_unknown_endpoint_style_raises():
+    import pytest
+    dep = _dep(endpoint_style="someday_bedrock")
+    with pytest.raises(ValueError, match="endpoint_style"):
+        build_upstream_request(
+            deployment=dep, body={"model": "m"},
+            path_tail="/v1/messages",
+            incoming_headers={}, upstream_keys=KEYS,
+        )
