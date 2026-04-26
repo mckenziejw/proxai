@@ -48,6 +48,61 @@ async def test_schedule_and_wait_writes_row(session, db_inited):
     rows = (await session.execute(select(UsageEvent))).scalars().all()
     assert len(rows) == 1
 
+# ---------------------------------------------------------------------------
+# Issue 5: oversize string fields must be truncated, not silently dropped.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_oversize_session_id_is_truncated_not_dropped(session, db_inited):
+    """A 500-char X-Lab-Session would fail the INSERT against
+    session_id VARCHAR(200) and disappear from usage_events.  Truncate
+    in UsageRowPayload.__post_init__ instead."""
+    payload = UsageRowPayload(
+        token_id=None, subject="x", session_id="A" * 500,
+        provider="anthropic", model_canonical="m", upstream_url=None,
+        status=200, stream=False, usage=UsageSnapshot(),
+        latency_ms=1, error_code=None,
+    )
+    # Truncation happens in __post_init__ before write_usage runs.
+    assert payload.session_id is not None
+    assert len(payload.session_id) == 200
+
+    await write_usage(payload)
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert len(rows[0].session_id) == 200
+
+
+@pytest.mark.asyncio
+async def test_oversize_model_canonical_is_truncated(session, db_inited):
+    payload = UsageRowPayload(
+        token_id=None, subject=None, session_id=None,
+        provider="anthropic", model_canonical="m" * 200, upstream_url=None,
+        status=400, stream=False, usage=UsageSnapshot(),
+        latency_ms=1, error_code=None,
+    )
+    assert len(payload.model_canonical) == 100
+    await write_usage(payload)
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert len(rows[0].model_canonical) == 100
+
+
+@pytest.mark.asyncio
+async def test_under_limit_strings_pass_through_unchanged():
+    """Truncation only applies above the limit."""
+    payload = UsageRowPayload(
+        token_id=None, subject="short", session_id="also-short",
+        provider="anthropic", model_canonical="m", upstream_url="https://x",
+        status=200, stream=False, usage=UsageSnapshot(),
+        latency_ms=1, error_code="ok",
+    )
+    assert payload.subject == "short"
+    assert payload.session_id == "also-short"
+    assert payload.model_canonical == "m"
+    assert payload.error_code == "ok"
+
+
 @pytest.mark.asyncio
 async def test_configured_default_statement_timeout_is_used(session, db_inited, monkeypatch):
     """schedule_usage with no override must use the value set by

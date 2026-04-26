@@ -35,6 +35,28 @@ async def wait_pending() -> None:
     if _pending:
         await asyncio.gather(*list(_pending), return_exceptions=True)
 
+# Column limits from db/models.py.UsageEvent — keep in sync with the schema.
+# Without these caps, an oversize client-supplied X-Lab-Session header or
+# fallback model name would fail the INSERT, and the metering writer would
+# log + drop the row.  Truncating in __post_init__ means the bad value
+# survives in usage_events instead of vanishing.
+_MAX_SUBJECT_LEN = 200
+_MAX_SESSION_ID_LEN = 200
+_MAX_MODEL_CANONICAL_LEN = 100
+_MAX_UPSTREAM_URL_LEN = 500
+_MAX_ERROR_CODE_LEN = 50
+
+
+def _truncate(value: str | None, limit: int, *, field_name: str) -> str | None:
+    if value is None or len(value) <= limit:
+        return value
+    log.debug(
+        "metering: truncating %s from %d to %d chars",
+        field_name, len(value), limit,
+    )
+    return value[:limit]
+
+
 @dataclass
 class UsageRowPayload:
     token_id: UUID | None
@@ -48,6 +70,19 @@ class UsageRowPayload:
     usage: UsageSnapshot
     latency_ms: int
     error_code: str | None
+
+    def __post_init__(self) -> None:
+        # Truncate any string field that maps to a bounded VARCHAR column so
+        # the DB INSERT can't fail on oversize input.
+        self.subject = _truncate(self.subject, _MAX_SUBJECT_LEN, field_name="subject")
+        self.session_id = _truncate(self.session_id, _MAX_SESSION_ID_LEN, field_name="session_id")
+        self.model_canonical = _truncate(
+            self.model_canonical, _MAX_MODEL_CANONICAL_LEN, field_name="model_canonical",
+        ) or ""
+        self.upstream_url = _truncate(
+            self.upstream_url, _MAX_UPSTREAM_URL_LEN, field_name="upstream_url",
+        )
+        self.error_code = _truncate(self.error_code, _MAX_ERROR_CODE_LEN, field_name="error_code")
 
 async def write_usage(p: UsageRowPayload, *, statement_timeout_ms: int | None = None) -> None:
     if statement_timeout_ms is None:
