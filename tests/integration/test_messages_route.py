@@ -45,16 +45,37 @@ async def test_streaming_happy_path(app, session, mock_upstream):
 
 @pytest.mark.asyncio
 async def test_401_no_auth(app, session):
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+    from ai_gateway.metering.writer import wait_pending
+
     with TestClient(app) as c:
         r = c.post("/v1/messages", json={"model": "m"})
     assert r.status_code == 401
+    # Issue 4: auth failures must be metered (matches the README contract
+    # that every request reaching the handler writes one row).
+    await wait_pending()
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == 401
+    assert rows[0].token_id is None  # no authenticated principal
+    assert rows[0].subject is None
+    assert rows[0].error_code == "auth_failed"
 
 @pytest.mark.asyncio
 async def test_401_unknown_token(app, session):
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+    from ai_gateway.metering.writer import wait_pending
+
     with TestClient(app) as c:
         r = c.post("/v1/messages", headers={"authorization": "Bearer glk_unknown"},
                    json={"model": "m"})
     assert r.status_code == 401
+    await wait_pending()
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].error_code == "auth_failed"
 
 @pytest.mark.asyncio
 async def test_403_allowlist(app, session, mock_upstream):

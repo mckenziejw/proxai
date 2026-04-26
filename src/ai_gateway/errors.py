@@ -5,6 +5,7 @@ class GatewayError(Exception):
 
 class AuthError(GatewayError):
     status_code = 401
+    error_code = "auth_failed"
 
 class AllowlistError(GatewayError):
     status_code = 403

@@ -8,7 +8,7 @@ from ai_gateway.auth.authenticate import authenticate
 from ai_gateway.auth.resolver import resolve_model
 from ai_gateway.db import session as db_session
 from ai_gateway.errors import (
-    AllowlistError, ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
+    ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
 )
 from ai_gateway.limits.gate import Limiter
 from ai_gateway.metering.parsers import UsageParser
@@ -98,22 +98,28 @@ async def handle(
                         raise ModelError("'stream' must be a boolean")
                     deployment = await resolve_model(token, body, route_provider=route_provider, session=s)
             except GatewayError as e:
-                if isinstance(e, (AllowlistError, ModelError)):
-                    # record event even though we didn't go upstream.
-                    # `body` may be a non-dict here (the type check raises
-                    # ModelError mid-parse), so guard the .get() call.
-                    fb_model = body.get("model", "") if isinstance(body, dict) else ""
-                    schedule_usage(UsageRowPayload(
-                        token_id=token.id if token else None,
-                        subject=token.subject if token else None,
-                        session_id=session_id,
-                        provider=route_provider,
-                        model_canonical=fb_model or "",
-                        upstream_url=None, status=e.status_code, stream=False,
-                        usage=UsageSnapshot(),
-                        latency_ms=int((time.monotonic() - started) * 1000),
-                        error_code=e.error_code or type(e).__name__.lower(),
-                    ))
+                # Record an event for every request that reaches the handler,
+                # regardless of why it failed (auth/allowlist/model/body
+                # validation).  Auth failures get token_id=None subject=None
+                # since we have no authenticated principal — but error_code
+                # ("auth_failed") still makes them visible to ops and matches
+                # the README's "every request reaching the handler writes one
+                # row" contract.
+                #
+                # `body` may be a non-dict here (the type check raises
+                # ModelError mid-parse), so guard the .get() call.
+                fb_model = body.get("model", "") if isinstance(body, dict) else ""
+                schedule_usage(UsageRowPayload(
+                    token_id=token.id if token else None,
+                    subject=token.subject if token else None,
+                    session_id=session_id,
+                    provider=route_provider,
+                    model_canonical=fb_model or "",
+                    upstream_url=None, status=e.status_code, stream=False,
+                    usage=UsageSnapshot(),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    error_code=e.error_code or type(e).__name__.lower(),
+                ))
                 REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
                 return _error_response(e)
 
