@@ -69,11 +69,13 @@ class ModelDeployment(Base):
             "(endpoint_style != 'anthropic_direct' OR provider = 'anthropic')",
             name="ck_model_deployments_provider_style_pair",
         ),
-        # base_url must at least start with http:// or https:// and contain
-        # something after the scheme.  Full URL validation (parseable host,
-        # etc.) lives in request_builder.validate_deployment().
+        # base_url is concatenated with the route's path_tail at request
+        # time, so it must be a clean path prefix — no query string, no
+        # fragment, no whitespace.  Full URL parsing
+        # (`urlparse(...).netloc` etc.) lives in
+        # `request_builder.validate_deployment()`.
         CheckConstraint(
-            "base_url ~ '^https?://[^[:space:]]+$'",
+            r"base_url ~ '^https?://[^?#[:space:]]+$'",
             name="ck_model_deployments_base_url_shape",
         ),
     )

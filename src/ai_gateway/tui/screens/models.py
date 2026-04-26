@@ -88,6 +88,12 @@ class AddModelModal(Screen):
                 severity="error",
             )
             return
+        if parsed.query or parsed.fragment:
+            self.notify(
+                "base_url must not contain a query string or fragment",
+                severity="error",
+            )
+            return
         if endpoint_style == "azure_foundry" and not api_version:
             self.notify(
                 "api_version is required for azure_foundry deployments",

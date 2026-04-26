@@ -103,13 +103,22 @@ def validate_deployment(
     # constraint blocks new rows like this, but guard at runtime too.
     if style == "azure_foundry" and not deployment.api_version:
         raise ValueError("azure_foundry deployment requires api_version")
-    # base_url must be an http(s) URL with a host.  The DB CHECK enforces
-    # the regex shape; this catches subtler cases (scheme-only, missing
-    # netloc) that the regex permits.
+    # base_url must be an http(s) URL with a host AND a clean path
+    # prefix — `_compose_url` concatenates it with `path_tail` directly,
+    # so a query string or fragment in base_url would consume the path
+    # (`https://x.com/v1?a=1` + `/chat/completions` →
+    # `https://x.com/v1?a=1/chat/completions`).  The DB CHECK rejects
+    # `?`/`#`/whitespace at INSERT time; this catches the parse-level
+    # cases the regex permits (scheme-only, missing netloc).
     parsed = urlparse(deployment.base_url or "")
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(
             f"deployment.base_url is not a valid http(s) URL: {deployment.base_url!r}"
+        )
+    if parsed.query or parsed.fragment:
+        raise ValueError(
+            "deployment.base_url must not contain a query string or fragment: "
+            f"{deployment.base_url!r}"
         )
 
 

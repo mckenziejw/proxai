@@ -250,12 +250,15 @@ def test_azure_foundry_without_api_version_raises():
 import pytest
 
 @pytest.mark.parametrize("bad", [
-    "",                       # empty
-    "   ",                    # whitespace only
-    "not a url",              # no scheme
-    "ftp://x.com",            # wrong scheme
-    "http://",                # scheme but no host
-    "https:///path",          # empty host
+    "",                                  # empty
+    "   ",                               # whitespace only
+    "not a url",                         # no scheme
+    "ftp://x.com",                       # wrong scheme
+    "http://",                           # scheme but no host
+    "https:///path",                     # empty host
+    "https://x.com/v1?a=1",              # query string would clobber path tail
+    "https://x.com/v1#frag",             # fragment likewise
+    "https://x.com/v1?a=1#frag",         # both
 ])
 def test_invalid_base_url_raises(bad):
     dep = _dep(base_url=bad)
