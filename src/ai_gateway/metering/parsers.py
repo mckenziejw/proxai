@@ -56,6 +56,40 @@ class UsageParser(ABC):
             log.exception("parser failed; ceasing updates for this stream")
             self._broken = True
 
+    def flush(self) -> None:
+        """Resolve any deferred state at end-of-stream.
+
+        Two cases the streaming loop can leave behind:
+
+        - A pending `\\r` whose paired `\\n` (or non-`\\n`) never arrived
+          because there's no next chunk.  Promote it to `\\n` in the
+          buffer.
+        - A trailing event with no terminating blank line.  Real servers
+          usually send `\\n\\n` at the end, but the spec doesn't require
+          it; without flush, that final usage event would never be
+          parsed.
+
+        Idempotent — calling twice is harmless.
+        """
+        if self._broken:
+            return
+        if self._pending_cr:
+            self._pending_cr = False
+            self._buffer.extend(b"\n")
+        if self._buffer:
+            try:
+                # Strip a single trailing \n so a stream ending "data: x\n"
+                # is treated the same as one ending "data: x".  Don't do
+                # the loop's `\n\n` partition here — there's no event
+                # terminator left.
+                raw = bytes(self._buffer).rstrip(b"\n")
+                self._buffer.clear()
+                if raw:
+                    self._handle_event(raw)
+            except Exception:
+                log.exception("parser flush failed; ceasing updates for this stream")
+                self._broken = True
+
     def snapshot(self) -> UsageSnapshot:
         return self._snapshot
 

@@ -70,6 +70,10 @@ async def tee_stream(
             except Exception:
                 log.exception("tee_stream on_finish raised; ignoring")
 
+        # End-of-stream flush: resolves any pending CR or trailing
+        # event the chunk loop didn't get a `\n\n` boundary for.
+        parser.flush()
+
         # The write swallows its own DB errors and never raises.
         # Use the per-app writer when supplied (server path); otherwise
         # fall back to the legacy module-level shim for unit tests that
