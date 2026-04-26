@@ -77,6 +77,14 @@ class AddModelModal(Screen):
         if event.button.id == "cancel":
             self.app.pop_screen()
             return
+        canonical = self.query_one("#canonical", Input).value.strip()
+        key_ref = self.query_one("#key", Input).value.strip()
+        if not canonical:
+            self.notify("canonical is required", severity="error")
+            return
+        if not key_ref:
+            self.notify("key_ref is required", severity="error")
+            return
         api_version = self.query_one("#ver", Input).value.strip() or None
         endpoint_style = str(self.query_one("#style", Select).value)
         provider = str(self.query_one("#provider", Select).value)
@@ -114,12 +122,12 @@ class AddModelModal(Screen):
             return
         async with db_session.session() as s:
             s.add(ModelDeployment(
-                canonical=self.query_one("#canonical", Input).value.strip(),
+                canonical=canonical,
                 provider=provider,
                 endpoint_style=endpoint_style,
                 base_url=base_url,
                 api_version=api_version,
-                key_ref=self.query_one("#key", Input).value.strip(),
+                key_ref=key_ref,
                 active=True,
             ))
             await s.commit()

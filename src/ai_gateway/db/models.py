@@ -78,6 +78,17 @@ class ModelDeployment(Base):
             r"base_url ~ '^https?://[^?#[:space:]]+$'",
             name="ck_model_deployments_base_url_shape",
         ),
+        # `canonical` and `key_ref` must be non-empty.  nullable=False
+        # rejects NULL but accepts '', which would create an active
+        # deployment row that matches no request and trips /readyz.
+        CheckConstraint(
+            "canonical <> ''",
+            name="ck_model_deployments_canonical_nonempty",
+        ),
+        CheckConstraint(
+            "key_ref <> ''",
+            name="ck_model_deployments_key_ref_nonempty",
+        ),
     )
 
     canonical: Mapped[str] = mapped_column(String(100), primary_key=True)
