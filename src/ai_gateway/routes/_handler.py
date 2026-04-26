@@ -2,6 +2,7 @@ import json
 import logging
 import time
 from typing import Literal
+import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 from ai_gateway.auth.authenticate import authenticate
@@ -261,10 +262,39 @@ async def handle(
                     REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
                     return _error_response(e)
                 if upstream_resp.status_code >= 400:
-                    # Read full error body and return non-stream
-                    body_bytes = await upstream_resp.aread()
-                    await ctx.__aexit__(None, None, None)
+                    # Streaming response with an error status — read the
+                    # full error body and return it as non-streaming.
+                    # Both `aread()` and the context-manager exit can
+                    # raise (transport reset mid-body, connection closed
+                    # by upstream after sending headers).  We already
+                    # have the upstream's status code from the headers,
+                    # so a transport failure here must NOT degrade into
+                    # `internal_error` — keep the upstream classification.
                     err_code = "upstream_5xx" if upstream_resp.status_code >= 500 else "upstream_4xx"
+                    media_type = upstream_resp.headers.get("content-type", "application/json")
+                    try:
+                        body_bytes = await upstream_resp.aread()
+                    except (httpx.StreamError, httpx.TransportError):
+                        log.exception(
+                            "upstream stream read failed during error response (status=%d)",
+                            upstream_resp.status_code,
+                        )
+                        # Synthesize a JSON envelope so the client can
+                        # still parse a coherent error body.
+                        body_bytes = json.dumps({
+                            "error": {
+                                "type": "UpstreamError",
+                                "message": "upstream error (body unavailable)",
+                            }
+                        }).encode()
+                        media_type = "application/json"
+                    try:
+                        await ctx.__aexit__(None, None, None)
+                    except Exception:
+                        log.exception(
+                            "upstream stream close failed during error response (status=%d)",
+                            upstream_resp.status_code,
+                        )
                     metering.schedule(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
@@ -275,7 +305,7 @@ async def handle(
                     ))
                     REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
                     return Response(content=body_bytes, status_code=upstream_resp.status_code,
-                                    media_type=upstream_resp.headers.get("content-type", "application/json"))
+                                    media_type=media_type)
 
                 parser = UsageParser.for_provider(route_provider)
                 # For streaming: record time-to-first-byte (headers received), not time-to-last-byte.

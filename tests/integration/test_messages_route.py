@@ -384,6 +384,61 @@ async def test_stream_connect_error_maps_to_502_with_usage_row(app, session, moc
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
+async def test_streaming_error_body_read_failure_keeps_upstream_classification(
+    app, session, mock_upstream,
+):
+    """If the upstream returns 5xx and then the connection drops while
+    we're reading the error body, the response must still surface as
+    the upstream's status (not an internal_error 500).  Mock the
+    streaming upstream to deliver headers + status_code=503, then make
+    the body read fail."""
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+
+    # respx returns the response immediately on stream(); we need to
+    # arrange the body read to fail.  An empty stream that errors mid-
+    # read is hard to express; the simpler approach is to use a custom
+    # `side_effect` callable that returns a Response whose `.aread()`
+    # raises.  httpx.MockTransport can construct that, but respx's
+    # API gives us a cleaner path: use a Response whose stream raises.
+    class _FlakyByteStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx.ReadError("connection reset mid body")
+            yield b""  # unreachable, satisfies generator protocol
+
+        async def aclose(self):
+            pass
+
+    response = httpx.Response(
+        503,
+        headers={"content-type": "application/json"},
+        stream=_FlakyByteStream(),
+    )
+    mock_upstream.post(url__startswith="https://foundry.test").mock(return_value=response)
+
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "stream": True, "messages": []},
+        )
+
+    # Must be 503 (the upstream's status), not 500 internal_error.
+    assert r.status_code == 503
+    body_obj = r.json()
+    assert body_obj["error"]["type"] == "UpstreamError"
+    assert "body unavailable" in body_obj["error"]["message"]
+
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == 503
+    assert rows[0].error_code == "upstream_5xx"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exc,expected_status", [
     (httpx.ReadError("connection reset"), 502),
     (httpx.RemoteProtocolError("invalid HTTP response"), 502),
