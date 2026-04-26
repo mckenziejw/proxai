@@ -91,6 +91,11 @@ def validate_deployment(
     """
     if deployment.key_ref not in upstream_keys:
         raise KeyError(f"upstream key ref {deployment.key_ref!r} not loaded")
+    # An empty value would produce a blank-credential request upstream;
+    # `load_upstream_keys` skips empty lines, but defend against any
+    # other path that might inject a `""` here.
+    if not upstream_keys[deployment.key_ref]:
+        raise KeyError(f"upstream key ref {deployment.key_ref!r} is empty")
 
     style = deployment.endpoint_style
     # Reject provider/style mismatches that would never produce a working request.

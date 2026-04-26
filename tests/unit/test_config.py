@@ -20,3 +20,16 @@ def test_load_upstream_keys_from_file(tmp_path):
 
 def test_load_upstream_keys_missing_file_returns_empty(tmp_path):
     assert load_upstream_keys(str(tmp_path / "missing.env")) == {}
+
+
+def test_load_upstream_keys_skips_empty_values(tmp_path):
+    """`KEY=` is treated as missing — it would otherwise pass /readyz
+    but produce blank-credential upstream requests."""
+    secrets = tmp_path / "secrets.env"
+    secrets.write_text(
+        "OPENAI_API_KEY=sk-real\n"
+        "ANTHROPIC_API_KEY=\n"           # empty
+        "AZURE_KEY_GPT=    \n"            # whitespace-only
+    )
+    keys = load_upstream_keys(str(secrets))
+    assert keys == {"OPENAI_API_KEY": "sk-real"}

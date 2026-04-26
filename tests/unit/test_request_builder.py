@@ -78,6 +78,20 @@ def test_missing_key_raises():
             upstream_keys={},
         )
 
+
+def test_empty_key_value_raises():
+    """Defense-in-depth: load_upstream_keys drops empty values, but the
+    runtime path also rejects them so a stale dict can't slip through."""
+    import pytest
+    with pytest.raises(KeyError, match="empty"):
+        build_upstream_request(
+            deployment=_dep(),
+            body={"model": "m"},
+            path_tail="/v1/messages",
+            incoming_headers={},
+            upstream_keys={"K_EAST": ""},
+        )
+
 # C2: extra stream_options keys must be preserved; include_usage forced True
 def test_openai_preserves_other_stream_options_keys():
     req = build_upstream_request(

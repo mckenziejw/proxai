@@ -16,6 +16,15 @@ class Settings(BaseSettings):
     metering_statement_timeout_ms: int = 2000
 
 def load_upstream_keys(path: str) -> dict[str, str]:
+    """Parse a `KEY=VALUE` secrets file into a dict.
+
+    Empty values (lines like `KEY=`) are treated as missing — they would
+    otherwise produce blank-credential upstream requests that the readiness
+    check can't distinguish from a properly-loaded key.  Skipping them
+    here makes /readyz flip to `missing_upstream_keys` for any deployment
+    that references such a row, exactly as if the entry weren't present
+    at all.
+    """
     p = Path(path)
     if not p.exists():
         return {}
@@ -27,5 +36,9 @@ def load_upstream_keys(path: str) -> dict[str, str]:
         if "=" not in line:
             continue
         k, _, v = line.partition("=")
-        out[k.strip()] = v.strip()
+        k = k.strip()
+        v = v.strip()
+        if not v:
+            continue
+        out[k] = v
     return out
