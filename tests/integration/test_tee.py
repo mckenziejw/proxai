@@ -19,6 +19,7 @@ class FakeResp:
 class FakeParser:
     def __init__(self): self.fed = []
     def feed(self, c): self.fed.append(c)
+    def flush(self): pass  # no-op for tests
     def snapshot(self): return UsageSnapshot(input_tokens=1, output_tokens=2)
 
 @pytest.mark.asyncio

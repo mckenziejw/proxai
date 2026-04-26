@@ -12,10 +12,14 @@ Two surfaces:
   single-process consumers (the TUI, the test conftest fixtures) where
   isolation is not a concern.  The HTTP server should NOT call these.
 """
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from sqlalchemy.ext.asyncio import (
     AsyncSession, async_sessionmaker, create_async_engine,
 )
+
+log = logging.getLogger(__name__)
 
 
 class DbSession:
@@ -50,9 +54,46 @@ _default: DbSession | None = None
 
 
 def init(db_url: str) -> None:
-    """Initialise the process-default DbSession.  Used by the TUI and tests."""
+    """Initialise the process-default DbSession.  Used by the TUI and tests.
+
+    If a previous default exists (the test conftest's ``db_inited``
+    fixture rebinds this on every DB-backed test), schedule the old
+    engine's ``dispose()`` so its connection pool is released rather
+    than leaked.  Disposal is async-only on AsyncEngine; we fire-and-
+    forget on the running loop and accept that no-loop callers (process
+    startup before any async work) just drop the reference for GC.
+    """
     global _default
+    old = _default
     _default = DbSession(db_url)
+    if old is not None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No running loop — engine will be GC'd; pool released on
+            # finalize.  Acceptable for one-shot startup.
+            return
+        loop.create_task(_safe_dispose(old))
+
+
+async def _safe_dispose(db: DbSession) -> None:
+    try:
+        await db.dispose()
+    except Exception:
+        log.exception("dispose of previous default DbSession failed; ignoring")
+
+
+async def close_default() -> None:
+    """Dispose and clear the process-default DbSession.
+
+    For test fixtures that want explicit cleanup at teardown rather
+    than relying on init's fire-and-forget scheduling.
+    """
+    global _default
+    if _default is not None:
+        old = _default
+        _default = None
+        await old.dispose()
 
 
 def sessionmaker() -> async_sessionmaker[AsyncSession]:

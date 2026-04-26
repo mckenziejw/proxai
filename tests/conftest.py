@@ -61,6 +61,11 @@ async def db_inited(_engine, _clean_tables):
     db_session.init(TEST_DB_URL)
     yield
     os.environ.pop("GATEWAY_DB_URL", None)
+    # Explicit dispose at fixture teardown so engines don't accumulate
+    # over the test session.  init() also schedules a fire-and-forget
+    # dispose if it gets called again, but doing it here as well keeps
+    # the cleanup deterministic.
+    await db_session.close_default()
 
 
 @pytest.fixture
