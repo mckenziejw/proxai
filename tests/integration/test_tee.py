@@ -83,3 +83,50 @@ async def test_client_disconnect_recorded(monkeypatch):
     await gen.aclose()
     # write still happened
     assert writes and writes[0].error_code == "client_disconnect"
+
+
+# ---------------------------------------------------------------------------
+# Issue 2: cleanup ordering — on_finish + write_usage must still run if
+# upstream context teardown raises.
+# ---------------------------------------------------------------------------
+
+class FakeFlakyCtx:
+    """Mimics the asynccontextmanager from upstream_client.stream() but raises
+    on __aexit__ to simulate a teardown failure (broken connection on close,
+    transport bug, etc)."""
+    def __init__(self):
+        self.aexit_called = False
+    async def __aexit__(self, *a):
+        self.aexit_called = True
+        raise RuntimeError("simulated upstream teardown failure")
+
+
+@pytest.mark.asyncio
+async def test_on_finish_runs_when_upstream_close_raises(monkeypatch):
+    """If upstream_ctx.__aexit__ raises, on_finish and write_usage must
+    still execute — otherwise the slot leaks for the process lifetime."""
+    writes = []
+    async def fake_write(p, **kw):
+        writes.append(p)
+    monkeypatch.setattr("ai_gateway.metering.tee.write_usage", fake_write)
+
+    on_finish_called = []
+    async def on_finish():
+        on_finish_called.append(True)
+
+    ctx = FakeFlakyCtx()
+    resp = FakeResp([b"hi", b"there"])
+    gen = tee_stream(
+        upstream_resp=resp, parser=FakeParser(),
+        upstream_ctx=ctx,
+        token_id=None, subject="s", session_id=None,
+        provider="anthropic", model_canonical="m", upstream_url="u",
+        started_monotonic=0.0, stream=True,
+        on_finish=on_finish,
+    )
+    out = b"".join([c async for c in gen])
+    assert out == b"hithere"
+    assert ctx.aexit_called, "ctx __aexit__ should have been attempted"
+    assert on_finish_called == [True], "on_finish must run despite upstream close failure"
+    assert len(writes) == 1, "write_usage must run despite upstream close failure"
+    assert writes[0].status == 200

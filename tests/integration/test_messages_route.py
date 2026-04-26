@@ -212,3 +212,50 @@ async def test_internal_error_returns_500_with_usage_row(app, session, mock_upst
     assert len(rows) == 1
     assert rows[0].error_code == "internal_error"
     assert rows[0].status == 500
+
+
+# ---------------------------------------------------------------------------
+# Issue 1: streaming startup failures (UpstreamError on ctx.__aenter__)
+# must surface as 502/504 with a usage row, not as an unhandled 500.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_stream_connect_error_maps_to_502_with_usage_row(app, session, mock_upstream):
+    """A connect failure during stream startup must return 502, write a
+    usage row with error_code='upstream_unreachable', and release the
+    concurrency slot (so a follow-up request from the same token isn't
+    permanently locked out)."""
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+
+    raw, _ = await make_token(session, conc=1)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    mock_upstream.post(url__startswith="https://foundry.test").mock(
+        side_effect=httpx.ConnectError("connection refused"))
+
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "stream": True, "messages": []},
+        )
+
+    assert r.status_code == 502
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == 502
+    assert rows[0].stream is True
+    assert rows[0].error_code == "upstream_unreachable"
+
+    # Slot must have been released — second request with conc=1 must succeed
+    # (not hang or 429).  Use a non-streaming follow-up so we don't depend on
+    # the streaming path again.
+    mock_upstream.post(url__startswith="https://foundry.test").mock(
+        return_value=httpx.Response(200, json={"usage": {"input_tokens": 1, "output_tokens": 1}}))
+    with TestClient(app) as c:
+        r2 = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "stream": False, "messages": []},
+        )
+    assert r2.status_code == 200

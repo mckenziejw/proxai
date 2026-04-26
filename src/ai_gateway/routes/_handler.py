@@ -189,9 +189,23 @@ async def handle(
                         media_type=upstream_resp.headers.get("content-type", "application/json"),
                     )
 
-                # Streaming path
-                ctx = upstream_client.stream(req)
-                upstream_resp = await ctx.__aenter__()
+                # Streaming path — connect/timeout errors during stream
+                # startup must be mapped to 502/504 with a usage row, just
+                # like the non-streaming `post()` path above.
+                try:
+                    ctx = upstream_client.stream(req)
+                    upstream_resp = await ctx.__aenter__()
+                except UpstreamError as e:
+                    schedule_usage(UsageRowPayload(
+                        token_id=token.id, subject=token.subject, session_id=session_id,
+                        provider=route_provider, model_canonical=deployment.canonical,
+                        upstream_url=deployment.base_url,
+                        status=e.status_code, stream=True, usage=UsageSnapshot(),
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        error_code=e.error_code,
+                    ))
+                    REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(e.status_code)).inc()
+                    return _error_response(e)
                 if upstream_resp.status_code >= 400:
                     # Read full error body and return non-stream
                     body_bytes = await upstream_resp.aread()

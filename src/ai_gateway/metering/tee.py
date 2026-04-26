@@ -51,19 +51,25 @@ async def tee_stream(
         error_code = error_code or "client_disconnect"
         raise
     finally:
-        # Close the upstream connection/context manager.
-        if upstream_ctx is not None:
-            await upstream_ctx.__aexit__(None, None, None)
-        else:
-            await upstream_resp.aclose()
+        # Each cleanup step is independently best-effort.  If upstream close
+        # raises, on_finish (slot release + INFLIGHT.dec) and write_usage
+        # MUST still run — otherwise a flaky upstream teardown silently leaks
+        # concurrency slots for the lifetime of the process.
+        try:
+            if upstream_ctx is not None:
+                await upstream_ctx.__aexit__(None, None, None)
+            else:
+                await upstream_resp.aclose()
+        except Exception:
+            log.exception("tee_stream upstream close raised; ignoring")
 
-        # Fire the on_finish callback (e.g. release concurrency slot + INFLIGHT).
         if on_finish is not None:
             try:
                 await on_finish()
             except Exception:
                 log.exception("tee_stream on_finish raised; ignoring")
 
+        # write_usage swallows its own DB errors and never raises.
         await write_usage(UsageRowPayload(
             token_id=token_id, subject=subject, session_id=session_id,
             provider=provider, model_canonical=model_canonical,
