@@ -3,6 +3,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Static, Input, Button, Label
 from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
+from ai_gateway.config import Settings
 from ai_gateway.tui import queries
 from ai_gateway.auth.tokens import generate_token, hash_token
 from uuid import UUID, uuid4
@@ -114,6 +115,13 @@ class _RawTokenModal(Screen):
 
 
 class AddTokenModal(Screen):
+    def __init__(self) -> None:
+        super().__init__()
+        # Read defaults at modal-open time so changes to the env (or
+        # gateway.env) take effect on the next operator action without
+        # restarting the TUI.
+        self._defaults = Settings()
+
     def compose(self) -> ComposeResult:
         yield Vertical(
             Label("New token"),
@@ -121,8 +129,8 @@ class AddTokenModal(Screen):
             Input(placeholder="subject (e.g. student:alice)", id="subject"),
             Input(placeholder="kind (student/dev/service)", id="kind", value="student"),
             Input(placeholder="course (optional)", id="course"),
-            Input(placeholder="rpm", id="rpm", value="60"),
-            Input(placeholder="concurrency", id="conc", value="2"),
+            Input(placeholder="rpm", id="rpm", value=str(self._defaults.default_rpm)),
+            Input(placeholder="concurrency", id="conc", value=str(self._defaults.default_concurrency)),
             Horizontal(
                 Button("Create", id="create", variant="primary"),
                 Button("Cancel", id="cancel"),
@@ -138,8 +146,8 @@ class AddTokenModal(Screen):
         kind = self.query_one("#kind", Input).value.strip() or "student"
         course = self.query_one("#course", Input).value.strip() or None
         try:
-            rpm = int(self.query_one("#rpm", Input).value or "60")
-            conc = int(self.query_one("#conc", Input).value or "2")
+            rpm = int(self.query_one("#rpm", Input).value or str(self._defaults.default_rpm))
+            conc = int(self.query_one("#conc", Input).value or str(self._defaults.default_concurrency))
         except ValueError:
             self.notify("rpm and concurrency must be integers", severity="error")
             return
