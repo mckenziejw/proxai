@@ -1,6 +1,9 @@
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from sqlalchemy import select
 from ai_gateway.config import Settings, load_upstream_keys
+from ai_gateway.db import ModelDeployment
 from ai_gateway.db import session as db_session
 from ai_gateway.upstream import client as upstream_client
 from ai_gateway.metering import writer as metering_writer
@@ -8,8 +11,41 @@ from ai_gateway.metering.writer import wait_pending
 from ai_gateway.routes import ops
 from ai_gateway.logging_conf import configure as configure_logging
 
+log = logging.getLogger(__name__)
+
+
+async def _warn_on_missing_upstream_keys(app: FastAPI) -> None:
+    """Emit a WARNING-level log if any active deployment references a key
+    that wasn't loaded from secrets.env.  Does not fail startup — partial
+    functionality is preferable to total downtime; the missing-key path
+    still returns a clean 500 with `error_code="misconfigured_key"`.
+
+    The same condition is reflected in /readyz, so load balancers see the
+    process as not-ready until the operator fixes secrets.env.
+    """
+    try:
+        async with db_session.session() as s:
+            active = (await s.execute(
+                select(ModelDeployment).where(ModelDeployment.active == True)  # noqa: E712
+            )).scalars().all()
+    except Exception:
+        # DB might not be reachable yet; the readyz probe will surface this.
+        log.exception("startup key check could not query model_deployments")
+        return
+    loaded = set(app.state.upstream_keys.keys())
+    missing = sorted({d.key_ref for d in active if d.key_ref not in loaded})
+    if missing:
+        log.warning(
+            "startup: active deployments reference unloaded upstream keys: %s. "
+            "Add the matching entries to secrets.env or those deployments will "
+            "return 500 misconfigured_key on every request.",
+            missing,
+        )
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    await _warn_on_missing_upstream_keys(app)
     yield
     await wait_pending()
     await upstream_client.close()
