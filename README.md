@@ -1,5 +1,20 @@
 # AI Gateway
 
+> **⚠️ ARCHIVED — 2026-04-26.** Replaced by [LiteLLM
+> Proxy](https://github.com/BerriAI/litellm), which covers the same
+> ground (per-key auth, rate limits, model allowlists, spend tracking,
+> Prometheus, multi-provider routing, streaming, admin UI) as a mature
+> funded project with hundreds of contributors and 12-hour load-tested
+> release images.  This repo is kept as a reference snapshot of the
+> design space — pull individual pieces JIT if needed, but don't try
+> to run it.
+>
+> The code below was working and tested as of the final commit; the
+> rest of the README describes the system as it stood when development
+> stopped.
+>
+> ---
+
 Self-hosted HTTP gateway that fronts OpenAI- and Anthropic-format API calls
 and forwards them to a configurable upstream — Azure Foundry, OpenAI direct,
 or Anthropic direct. Issues per-student bearer tokens, rate-limits and
