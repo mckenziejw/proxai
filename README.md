@@ -329,7 +329,9 @@ Logs are JSON-structured to `/var/log/ai-gateway/`.
 - **Diagnose 429s.** `gateway-admin` → Usage (`u`), filter by subject,
   inspect `error_code` (`rate_limited` vs `concurrency_cap`).
 - **Investigate a slow request.** Check `latency_ms` in `usage_events`; cross-
-  reference the `upstream_latency_seconds` Prometheus histogram.
+  reference the `gateway_upstream_latency_seconds` (non-streaming, full
+  response) or `gateway_upstream_ttfb_seconds` (streaming, headers
+  received) Prometheus histogram depending on the route.
 
 ## Prometheus multiprocess mode
 

@@ -14,7 +14,7 @@ from ai_gateway.metering.parsers import UsageParser
 from ai_gateway.metering.snapshot import UsageSnapshot
 from ai_gateway.metering.tee import tee_stream
 from ai_gateway.metering.writer import UsageRowPayload
-from ai_gateway.metrics import REQUEST_COUNT, UPSTREAM_LATENCY, INFLIGHT, RATE_LIMIT_HITS
+from ai_gateway.metrics import REQUEST_COUNT, UPSTREAM_LATENCY, UPSTREAM_TTFB, INFLIGHT, RATE_LIMIT_HITS
 from ai_gateway.upstream.request_builder import build_upstream_request
 
 log = logging.getLogger(__name__)
@@ -311,9 +311,13 @@ async def handle(
                                     media_type=media_type)
 
                 parser = UsageParser.for_provider(route_provider)
-                # For streaming: record time-to-first-byte (headers received), not time-to-last-byte.
+                # Streaming records time-to-first-byte into a separate
+                # histogram (`gateway_upstream_ttfb_seconds`); the
+                # full-response latency for non-streaming requests goes
+                # to `gateway_upstream_latency_seconds`.  Mixing the two
+                # made percentiles meaningless.
                 latency = time.monotonic() - started
-                UPSTREAM_LATENCY.labels(route=path_tail, provider=route_provider).observe(latency)
+                UPSTREAM_TTFB.labels(route=path_tail, provider=route_provider).observe(latency)
                 REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
 
                 # Build the on_finish callback: releases the concurrency slot and

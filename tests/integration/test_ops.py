@@ -74,7 +74,8 @@ def test_metrics_includes_gateway_series(db_inited):
     r = c.get("/metrics")
     text = r.text
     assert "gateway_requests_total" in text
-    assert "gateway_upstream_latency_seconds" in text
+    assert "gateway_upstream_latency_seconds" in text  # non-streaming
+    assert "gateway_upstream_ttfb_seconds" in text     # streaming
 
 def test_readyz_db_error_returns_well_formed_json(monkeypatch):
     """When the DB is unreachable /readyz must return 503 with valid JSON
