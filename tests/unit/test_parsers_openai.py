@@ -88,3 +88,44 @@ def test_cr_only_event_terminator_is_recognised():
     s = p.snapshot()
     assert s.input_tokens == 3
     assert s.output_tokens == 1
+
+
+def test_crlf_split_exactly_at_cr_lf_boundary():
+    """Chunk1 ends with \\r and chunk2 starts with \\n.  Without
+    cross-chunk state, the parser would normalize the \\r to \\n in
+    chunk1 and the \\n in chunk2 stays \\n, producing a false \\n\\n
+    event boundary that splits one event in two."""
+    p = OpenAIUsageParser()
+    # Two events; second carries usage.  The CRLF between them is split:
+    # chunk1 ends right after the \r, chunk2 starts with \n.
+    chunk1 = b'data: {"choices": []}\r'
+    chunk2 = (
+        b'\n\r\n'  # the \n that pairs with chunk1's \r, then the second \r\n of the boundary
+        b'data: {"usage": {"prompt_tokens": 7, "completion_tokens": 4}}\r\n\r\n'
+    )
+    p.feed(chunk1)
+    p.feed(chunk2)
+    s = p.snapshot()
+    # If the boundary was misinterpreted, the second event's `data:` line
+    # would be parsed as a header of a third event with no data, and
+    # input_tokens would still be None.
+    assert s.input_tokens == 7
+    assert s.output_tokens == 4
+
+
+def test_pending_cr_flushes_with_cr_only_terminator():
+    """Chunk1 ends with \\r, chunk2 starts with NOT \\n.  The pending \\r
+    must flush as a CR-only line break, not be consumed."""
+    p = OpenAIUsageParser()
+    # Build "data: ...\rdata: ...\r\rdata: [DONE]\r\r" but split so the
+    # first \r is at the end of chunk1.
+    chunk1 = b'data: {"choices": []}\r'
+    chunk2 = (
+        b'data: {"usage": {"prompt_tokens": 9, "completion_tokens": 1}}\r\r'
+        b'data: [DONE]\r\r'
+    )
+    p.feed(chunk1)
+    p.feed(chunk2)
+    s = p.snapshot()
+    assert s.input_tokens == 9
+    assert s.output_tokens == 1

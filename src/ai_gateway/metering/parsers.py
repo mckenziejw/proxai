@@ -10,6 +10,12 @@ class UsageParser(ABC):
         self._buffer = bytearray()
         self._snapshot = UsageSnapshot()
         self._broken = False
+        # Carries a trailing `\r` from the previous chunk.  Resolved on
+        # the next chunk: if it starts with `\n`, the bytes were a `\r\n`
+        # pair split across the boundary; otherwise the `\r` was a
+        # CR-only terminator.  Either way it becomes a single `\n` in
+        # the buffer (see `feed`).
+        self._pending_cr = False
 
     def feed(self, chunk: bytes) -> None:
         if self._broken:
@@ -17,15 +23,26 @@ class UsageParser(ABC):
         try:
             # SSE spec (WHATWG) accepts \n, \r\n, OR \r as line terminators.
             # The buffer scan below only finds \n\n, so normalize incoming
-            # bytes first: \r\n -> \n, then any remaining \r -> \n.  The
-            # ordering matters; doing \r->\n first would turn \r\n into \n\n
-            # and produce false event boundaries inside CRLF events.
+            # bytes first.
             #
-            # Edge case not handled: a chunk that ends with a lone \r whose
-            # paired \n arrives in the next chunk would be normalized to
-            # \n\n at the join, splitting one event in two.  In practice
-            # httpx delivers chunks at HTTP framing boundaries so this is
-            # vanishingly rare; the worst outcome is one missed usage event.
+            # Step 1: resolve any pending \r from the previous chunk.
+            # Either this chunk starts with \n (split \r\n pair, drop the
+            # \n since we'll emit one \n for the pair) or it doesn't (the
+            # \r was a lone terminator).  Either way emit one \n.
+            if self._pending_cr:
+                self._pending_cr = False
+                self._buffer.extend(b"\n")
+                if chunk.startswith(b"\n"):
+                    chunk = chunk[1:]
+            # Step 2: if this chunk ends with a bare \r, defer it — we
+            # can't tell yet if the next chunk will provide the \n half.
+            if chunk.endswith(b"\r"):
+                self._pending_cr = True
+                chunk = chunk[:-1]
+            # Step 3: replace internal \r\n -> \n, then any remaining
+            # internal \r -> \n.  Order matters: doing \r->\n first
+            # would turn \r\n into \n\n and produce false event
+            # boundaries inside CRLF events.
             chunk = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
             self._buffer.extend(chunk)
             while True:
