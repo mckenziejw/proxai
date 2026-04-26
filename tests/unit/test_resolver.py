@@ -33,7 +33,7 @@ async def test_unknown_model_raises(session):
 async def test_inactive_model_raises(session):
     token = _make_token()
     dep = ModelDeployment(canonical="m", provider="anthropic", endpoint_style="azure_foundry",
-                          base_url="u", api_version="v", key_ref="K", active=False)
+                          base_url="https://test.example/x", api_version="v", key_ref="K", active=False)
     session.add_all([token, dep])
     await session.commit()
     with pytest.raises(ModelError):
@@ -43,7 +43,7 @@ async def test_inactive_model_raises(session):
 async def test_provider_mismatch_raises(session):
     token = _make_token()
     dep = ModelDeployment(canonical="m", provider="openai", endpoint_style="azure_foundry",
-                          base_url="u", api_version="v", key_ref="K", active=True)
+                          base_url="https://test.example/x", api_version="v", key_ref="K", active=True)
     session.add_all([token, dep])
     await session.commit()
     with pytest.raises(ModelError) as ei:
@@ -54,7 +54,7 @@ async def test_provider_mismatch_raises(session):
 async def test_empty_allowlist_allows_any(session):
     token = _make_token()
     dep = ModelDeployment(canonical="m", provider="anthropic", endpoint_style="azure_foundry",
-                          base_url="u", api_version="v", key_ref="K", active=True)
+                          base_url="https://test.example/x", api_version="v", key_ref="K", active=True)
     session.add_all([token, dep])
     await session.commit()
     got = await resolve_model(token, {"model": "m"}, route_provider="anthropic", session=session)
@@ -64,7 +64,7 @@ async def test_empty_allowlist_allows_any(session):
 async def test_populated_allowlist_restricts(session):
     token = _make_token()
     dep = ModelDeployment(canonical="m", provider="anthropic", endpoint_style="azure_foundry",
-                          base_url="u", api_version="v", key_ref="K", active=True)
+                          base_url="https://test.example/x", api_version="v", key_ref="K", active=True)
     session.add_all([token, dep])
     await session.flush()
     session.add(TokenModelAllowlist(token_id=token.id, model="other"))

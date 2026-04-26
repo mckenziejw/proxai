@@ -29,7 +29,7 @@ async def test_readyz_requires_active_deployment(app, session):
 
         session.add(ModelDeployment(canonical="m", provider="anthropic",
                                     endpoint_style="azure_foundry",
-                                    base_url="u", api_version="v",
+                                    base_url="https://test.example/x", api_version="v",
                                     key_ref="K", active=True))
         await session.commit()
 
@@ -47,7 +47,7 @@ async def test_readyz_503_when_active_deployment_key_not_loaded(app, session):
         c.app.state.upstream_keys = {}
         session.add(ModelDeployment(canonical="m", provider="anthropic",
                                     endpoint_style="azure_foundry",
-                                    base_url="u", api_version="v",
+                                    base_url="https://test.example/x", api_version="v",
                                     key_ref="NOT_LOADED", active=True))
         await session.commit()
 

@@ -46,34 +46,47 @@ async def _warn_on_missing_upstream_keys(app: FastAPI) -> None:
 def build_app(settings: Settings | None = None) -> FastAPI:
     """Construct a FastAPI app with all per-app dependencies on app.state.
 
-    Each app owns its own DbSession, UpstreamClient, MeteringWriter, and
-    Limiter; the lifespan close hook disposes them.  No module-global
-    state, so two apps in one process cannot break each other's
-    connections, pending tasks, or rate-limit buckets.
+    Heavy resources (DbSession, UpstreamClient, MeteringWriter) are created
+    in lifespan setup and disposed in lifespan teardown — so each
+    ``with TestClient(app)`` cycle gets a fresh DB engine and httpx client
+    rather than reusing a previously-closed one.  Lightweight state
+    (settings, upstream_keys, the Limiter) is set up at construction time
+    so tests can poke at it before entering the lifespan.
     """
     settings = settings or Settings()
     configure_logging()
 
-    db = DbSession(settings.db_url)
-    upstream = UpstreamClient(
-        settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s,
-    )
-    metering = MeteringWriter(db, settings.metering_statement_timeout_ms)
-    limiter = Limiter()
-
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
+        # Setup: build heavy resources fresh per lifespan cycle.
+        db = DbSession(settings.db_url)
+        upstream = UpstreamClient(
+            settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s,
+        )
+        metering = MeteringWriter(db, settings.metering_statement_timeout_ms)
+        app.state.db = db
+        app.state.upstream = upstream
+        app.state.metering = metering
         await _warn_on_missing_upstream_keys(app)
-        yield
-        await metering.wait_pending()
-        await upstream.close()
-        await db.dispose()
+        try:
+            yield
+        finally:
+            # Teardown: dispose in reverse order; never let one failure
+            # skip the others (matches the tee_stream cleanup pattern).
+            for closer, name in (
+                (metering.wait_pending, "metering.wait_pending"),
+                (upstream.close, "upstream.close"),
+                (db.dispose, "db.dispose"),
+            ):
+                try:
+                    await closer()
+                except Exception:
+                    log.exception("lifespan teardown step %s raised; ignoring", name)
 
     app = FastAPI(title="ai-gateway", lifespan=_lifespan)
-    app.state.db = db
-    app.state.upstream = upstream
-    app.state.metering = metering
-    app.state.limiter = limiter
+    # Lightweight state: available immediately so tests can override
+    # `app.state.upstream_keys` before entering the lifespan.
+    app.state.limiter = Limiter()
     app.state.upstream_keys = load_upstream_keys(settings.secrets_file)
     app.state.settings = settings
     app.include_router(ops.router)

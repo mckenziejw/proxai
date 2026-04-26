@@ -6,7 +6,7 @@ from ai_gateway.errors import (
 def test_auth_error_maps_to_401():
     e = AuthError("bad token")
     assert e.status_code == 401
-    assert e.error_code is None
+    assert e.error_code == "auth_failed"
 
 def test_allowlist_error_maps_to_403():
     assert AllowlistError("nope").status_code == 403

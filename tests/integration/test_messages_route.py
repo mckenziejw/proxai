@@ -277,24 +277,25 @@ async def test_missing_upstream_key_returns_500_with_usage_row(app, session, moc
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_internal_error_returns_500_with_usage_row(app, session, mock_upstream, monkeypatch):
+async def test_internal_error_returns_500_with_usage_row(app, session, mock_upstream):
     """An unforeseen exception in the handler must return 500 (without leaking details)
     and write a usage row with error_code='internal_error'.
     """
     from sqlalchemy import select
     from ai_gateway.db import UsageEvent
-    from ai_gateway.upstream import client as _upstream_client
 
     raw, _ = await make_token(session)
     await make_deployment(session, canonical="claude-3", provider="anthropic")
 
-    # Simulate an unexpected bug: upstream_client.post raises RuntimeError
+    # Simulate an unexpected bug: upstream.post raises RuntimeError.
+    # The upstream client is created in lifespan setup, so we have to
+    # monkeypatch on the live instance after entering the TestClient
+    # context manager.
     async def _boom(*args, **kwargs):
         raise RuntimeError("simulated internal bug")
 
-    monkeypatch.setattr(_upstream_client, "post", _boom)
-
     with TestClient(app) as c:
+        c.app.state.upstream.post = _boom
         r = c.post(
             "/v1/messages",
             headers={"authorization": f"Bearer {raw}"},
@@ -314,40 +315,13 @@ async def test_internal_error_returns_500_with_usage_row(app, session, mock_upst
 
 
 # ---------------------------------------------------------------------------
-# Issue 5: a misconfigured deployment row (provider/endpoint_style mismatch)
-# must produce a clear "deployment_misconfigured" error_code, not the
-# generic "internal_error".
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_deployment_provider_style_mismatch_returns_500_with_specific_code(
-    app, session, mock_upstream,
-):
-    from sqlalchemy import select
-    from ai_gateway.db import UsageEvent
-
-    raw, _ = await make_token(session)
-    # provider=anthropic but endpoint_style=openai_direct — request_builder
-    # rejects this combination with ValueError.
-    await make_deployment(
-        session, canonical="claude-3", provider="anthropic",
-        endpoint_style="openai_direct",
-    )
-    with TestClient(app) as c:
-        r = c.post(
-            "/v1/messages",
-            headers={"authorization": f"Bearer {raw}"},
-            json={"model": "claude-3", "messages": []},
-        )
-
-    assert r.status_code == 500
-    body_obj = r.json()
-    assert body_obj["error"]["type"] == "ConfigurationError"
-
-    rows = (await session.execute(select(UsageEvent))).scalars().all()
-    assert len(rows) == 1
-    assert rows[0].status == 500
-    assert rows[0].error_code == "deployment_misconfigured"
+# Issue 5 (round 4): the runtime "deployment_misconfigured" handler path
+# is exercised by the unit test test_provider_style_mismatch_raises in
+# test_request_builder.py.  An end-to-end test inserting an invalid pair
+# row and POSTing against it isn't reachable any more — the DB
+# `ck_model_deployments_provider_style_pair` CHECK rejects the insert
+# directly.  Defense-in-depth at the request_builder layer remains unit-
+# tested.
 
 
 # ---------------------------------------------------------------------------
