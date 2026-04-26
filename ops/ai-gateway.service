@@ -6,8 +6,13 @@ After=network.target postgresql.service
 Type=simple
 User=gateway
 Group=gateway
+# gateway.env carries non-sensitive GATEWAY_* configuration (DB URL,
+# bind host/port, timeouts).  secrets.env is intentionally NOT loaded
+# via EnvironmentFile=: the app reads it directly into app.state via
+# config.load_upstream_keys, and exposing the keys through the process
+# environment would leak them via /proc/PID/environ and to any child
+# process — defeating the README's "keys live only in RAM" claim.
 EnvironmentFile=/etc/ai-gateway/gateway.env
-EnvironmentFile=/etc/ai-gateway/secrets.env
 # Prometheus multiprocess mode: required because we run uvicorn with
 # `--workers 4`.  Without this, each /metrics scrape only sees one
 # worker's counters.  PrivateTmp=true gives each unit a fresh /tmp
