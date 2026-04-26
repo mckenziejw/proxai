@@ -231,6 +231,38 @@ def test_unknown_endpoint_style_raises():
         )
 
 # ---------------------------------------------------------------------------
+# Issue 3: compressed SSE protection.  `Accept-Encoding` from the client
+# must be dropped, and the upstream request must always carry
+# `Accept-Encoding: identity` to prevent gzip'd SSE that would break the
+# tee parser (aiter_raw sees raw bytes) and arrive downstream mislabeled
+# as plain text/event-stream.
+# ---------------------------------------------------------------------------
+
+def test_client_accept_encoding_is_overridden_with_identity():
+    req = build_upstream_request(
+        deployment=_dep("anthropic"),
+        body={"model": "m", "max_tokens": 1},
+        path_tail="/v1/messages",
+        incoming_headers={"Accept-Encoding": "gzip, br"},  # client requested compression
+        upstream_keys=KEYS,
+    )
+    # Find whatever case the header ended up in.
+    enc = next((v for k, v in req.headers.items() if k.lower() == "accept-encoding"), None)
+    assert enc == "identity", f"upstream Accept-Encoding must be identity, got {enc!r}"
+
+def test_accept_encoding_set_even_when_client_omits_it():
+    req = build_upstream_request(
+        deployment=_dep("anthropic"),
+        body={"model": "m", "max_tokens": 1},
+        path_tail="/v1/messages",
+        incoming_headers={},
+        upstream_keys=KEYS,
+    )
+    enc = next((v for k, v in req.headers.items() if k.lower() == "accept-encoding"), None)
+    assert enc == "identity"
+
+
+# ---------------------------------------------------------------------------
 # Header allowlist
 # ---------------------------------------------------------------------------
 
@@ -244,8 +276,10 @@ def test_only_allowlisted_headers_forwarded():
             # allowlisted — must pass
             "content-type": "application/json",
             "accept": "text/event-stream",
-            "accept-encoding": "gzip",
             "anthropic-beta": "prompt-caching-2024-07-31",
+            # accept-encoding is dropped from the client and replaced with
+            # `identity` upstream (covered by the dedicated tests above).
+            "accept-encoding": "gzip",
             # hop-by-hop / never-forward — must be dropped
             "Connection": "keep-alive",
             "Keep-Alive": "timeout=5",
@@ -268,11 +302,13 @@ def test_only_allowlisted_headers_forwarded():
     # passes
     assert "content-type" in forwarded
     assert "accept" in forwarded
-    assert "accept-encoding" in forwarded
     assert "anthropic-beta" in forwarded
     # auth-injected
     assert "x-api-key" in forwarded
     assert "anthropic-version" in forwarded
+    # accept-encoding is now overridden to `identity`, never the client's value
+    enc = next((v for k, v in req.headers.items() if k.lower() == "accept-encoding"), None)
+    assert enc == "identity"
     # dropped
     for h in ("connection", "keep-alive", "transfer-encoding", "upgrade",
               "proxy-authorization", "x-forwarded-for", "x-forwarded-proto",

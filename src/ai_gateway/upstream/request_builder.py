@@ -16,10 +16,16 @@ from ai_gateway.db import ModelDeployment
 # overwrite any client-supplied value via the explicit-update at the end of
 # `_merged_headers()`.  `content-type` is forwarded so OpenAI/Anthropic know
 # how to parse the body.  `accept` is forwarded so SSE negotiation works.
+#
+# `accept-encoding` is intentionally NOT on this list: the streaming path
+# uses `aiter_raw()` which sees raw bytes (so a gzip'd SSE response would
+# feed gibberish to the parser), and the downstream Response only copies
+# `content-type` (so a compressed body would arrive labeled as plain
+# text/event-stream).  We force `Accept-Encoding: identity` upstream below
+# to prevent both.
 _FORWARDED_HEADERS = {
     "content-type",
     "accept",
-    "accept-encoding",
     "anthropic-version",
     "anthropic-beta",
     "openai-beta",
@@ -94,6 +100,11 @@ def build_upstream_request(
         endpoint_style=style, provider=deployment.provider,
         key=key, incoming_headers=incoming_headers,
     )
+    # Force uncompressed responses upstream.  See the comment on
+    # _FORWARDED_HEADERS — compressed SSE breaks both the parser (which
+    # sees gzip bytes via aiter_raw) and the downstream Response (which
+    # copies content-type but not content-encoding).
+    extra_headers["Accept-Encoding"] = "identity"
     headers = _merged_headers(incoming_headers, extra_headers)
 
     if deployment.provider == "openai":
