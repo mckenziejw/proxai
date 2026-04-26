@@ -1,3 +1,4 @@
+import asyncio
 import csv
 from io import StringIO
 from pathlib import Path
@@ -43,6 +44,7 @@ class UsageScreen(Screen):
             )
 
     async def action_export_csv(self) -> None:
+        # Build the CSV in-memory on the UI thread (pure-CPU, fast).
         out = StringIO()
         w = csv.writer(out)
         w.writerow(["ts","subject","session_id","provider","model","status","stream",
@@ -53,5 +55,13 @@ class UsageScreen(Screen):
                         e.input_tokens, e.output_tokens, e.cache_read_tokens,
                         e.cache_write_tokens, e.latency_ms, e.error_code or ""])
         path = Path.home() / "gateway-usage.csv"
-        path.write_text(out.getvalue())
+        # Push the actual filesystem write off the event loop — a slow or
+        # full disk shouldn't freeze the TUI.  Wrap in try/except so the
+        # operator gets a visible error instead of an uncaught OSError
+        # crashing the screen.
+        try:
+            await asyncio.to_thread(path.write_text, out.getvalue())
+        except OSError as e:
+            self.status.update(f"CSV export failed: {e}")
+            return
         self.status.update(f"Wrote {path}")

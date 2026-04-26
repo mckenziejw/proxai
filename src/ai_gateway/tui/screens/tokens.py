@@ -5,7 +5,7 @@ from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
 from ai_gateway.tui import queries
 from ai_gateway.auth.tokens import generate_token, hash_token
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 class TokensScreen(Screen):
     BINDINGS = [
@@ -44,29 +44,42 @@ class TokensScreen(Screen):
         await self.app.push_screen(AddTokenModal())
         await self._refresh()
 
+    def _cursor_token_id(self) -> UUID | None:
+        """Resolve the cursor row to its stored UUID row key.
+
+        `_refresh()` adds rows with `key=str(t.id)`; this maps the cursor
+        coordinate back to that UUID so revoke/edit operate on the row the
+        user pointed at, not the first token that happens to share its
+        visible name.
+        """
+        coord = self.table.cursor_coordinate
+        if coord is None:
+            return None
+        try:
+            row_key = self.table.coordinate_to_cell_key(coord).row_key.value
+        except Exception:
+            return None
+        if not row_key:
+            return None
+        try:
+            return UUID(row_key)
+        except (TypeError, ValueError):
+            return None
+
     async def action_revoke(self) -> None:
-        row = self.table.cursor_row
-        if row is None:
+        token_id = self._cursor_token_id()
+        if token_id is None:
             return
-        key = self.table.get_row_at(row)
-        # Look up by name match (simpler than tracking UUIDs in the row)
-        for t in await queries.list_tokens():
-            if t.name == key[0]:
-                await queries.revoke_token(t.id)
-                await self._refresh()
-                return
+        await queries.revoke_token(token_id)
+        await self._refresh()
 
     async def action_edit(self) -> None:
-        row = self.table.cursor_row
-        if row is None:
+        token_id = self._cursor_token_id()
+        if token_id is None:
             return
-        name = self.table.get_row_at(row)[0]
-        for t in await queries.list_tokens():
-            if t.name == name:
-                from ai_gateway.tui.screens.allowlist import AllowlistModal
-                await self.app.push_screen(AllowlistModal(t.id))
-                await self._refresh()
-                return
+        from ai_gateway.tui.screens.allowlist import AllowlistModal
+        await self.app.push_screen(AllowlistModal(token_id))
+        await self._refresh()
 
     async def action_usage(self) -> None:
         from ai_gateway.tui.screens.usage import UsageScreen
