@@ -62,6 +62,13 @@ class ModelDeployment(Base):
             "endpoint_style != 'azure_foundry' OR api_version IS NOT NULL",
             name="ck_model_deployments_azure_requires_api_version",
         ),
+        # Pair rule: the two `_direct` styles require a matching provider;
+        # azure_foundry accepts either provider (Foundry hosts both shapes).
+        CheckConstraint(
+            "(endpoint_style != 'openai_direct' OR provider = 'openai') AND "
+            "(endpoint_style != 'anthropic_direct' OR provider = 'anthropic')",
+            name="ck_model_deployments_provider_style_pair",
+        ),
     )
 
     canonical: Mapped[str] = mapped_column(String(100), primary_key=True)

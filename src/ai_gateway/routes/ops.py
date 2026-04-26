@@ -5,6 +5,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import select, text
 from ai_gateway.db import ModelDeployment
 from ai_gateway.db import session as db_session
+from ai_gateway.upstream.request_builder import validate_deployment
 
 log = logging.getLogger(__name__)
 
@@ -27,36 +28,45 @@ async def readyz(request: Request):
                     '{"status":"no active deployments"}',
                     status_code=503, media_type="application/json",
                 )
-            # Every active deployment's key_ref must be present in
-            # app.state.upstream_keys, otherwise requests routed to that
-            # deployment will 500 with misconfigured_key.  Check at /readyz
-            # so load balancers don't black-hole traffic into a broken proxy.
-            loaded = set(request.app.state.upstream_keys.keys())
-            missing = sorted({d.key_ref for d in active if d.key_ref not in loaded})
-            if missing:
+            # Every active deployment must pass `validate_deployment`,
+            # which exercises the same checks `build_upstream_request`
+            # does at request time:
+            #   - key_ref is loaded in upstream_keys
+            #   - provider/endpoint_style is a compatible pair
+            #   - azure_foundry has api_version set
+            # DB CHECK constraints catch most of these for new rows, but
+            # /readyz handles legacy rows, out-of-band SQL inserts, and
+            # the missing-key case (which is a runtime config issue, not
+            # a schema constraint).
+            upstream_keys = request.app.state.upstream_keys
+            failures: list[tuple[str, str]] = []  # (canonical, reason)
+            for d in active:
+                try:
+                    validate_deployment(d, upstream_keys)
+                except KeyError as exc:
+                    failures.append((d.canonical, f"missing upstream key {exc}"))
+                except ValueError as exc:
+                    failures.append((d.canonical, str(exc)))
+            if failures:
+                # Pick the most user-actionable status string for the body.
+                # Missing keys are an ops/secrets-file problem; the rest are
+                # deployment-row config errors.
+                kinds = {"missing upstream key": False, "config": False}
+                for _, reason in failures:
+                    if "missing upstream key" in reason:
+                        kinds["missing upstream key"] = True
+                    else:
+                        kinds["config"] = True
+                if kinds["missing upstream key"] and not kinds["config"]:
+                    status = "missing_upstream_keys"
+                else:
+                    status = "deployment_misconfigured"
                 log.warning(
-                    "readyz: active deployments reference unloaded upstream keys: %s",
-                    missing,
+                    "readyz: %d active deployment(s) failed validation: %s",
+                    len(failures), failures,
                 )
                 return Response(
-                    '{"status":"missing_upstream_keys"}',
-                    status_code=503, media_type="application/json",
-                )
-            # azure_foundry deployments without api_version produce an
-            # `?api-version=None` upstream URL that Foundry rejects.  The
-            # CHECK constraint added in d5a1f7c20a18 prevents new such rows;
-            # this guard catches legacy rows or out-of-band SQL inserts.
-            azure_no_api_version = sorted({
-                d.canonical for d in active
-                if d.endpoint_style == "azure_foundry" and not d.api_version
-            })
-            if azure_no_api_version:
-                log.warning(
-                    "readyz: azure_foundry deployments missing api_version: %s",
-                    azure_no_api_version,
-                )
-                return Response(
-                    '{"status":"deployment_misconfigured"}',
+                    json.dumps({"status": status}),
                     status_code=503, media_type="application/json",
                 )
             return {"status": "ready"}

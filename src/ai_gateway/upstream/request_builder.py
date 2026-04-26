@@ -76,20 +76,24 @@ def _compose_url(deployment: ModelDeployment, path_tail: str) -> str:
     return base + path_tail
 
 
-def build_upstream_request(
-    *,
-    deployment: ModelDeployment,
-    body: dict,
-    path_tail: str,
-    incoming_headers: dict[str, str],
-    upstream_keys: dict[str, str],
-    raw_body: bytes | None = None,
-) -> "UpstreamRequest":
+def validate_deployment(
+    deployment: ModelDeployment, upstream_keys: dict[str, str],
+) -> None:
+    """Run all deterministic compatibility checks on a deployment row.
+
+    Raises ``KeyError`` if the row's ``key_ref`` is not loaded.  Raises
+    ``ValueError`` for provider/style mismatches or missing api_version on
+    azure_foundry rows.
+
+    Called from ``build_upstream_request`` at request time, and from
+    ``/readyz`` as a preflight so misconfigured rows show up before a
+    client request hits them.
+    """
     if deployment.key_ref not in upstream_keys:
         raise KeyError(f"upstream key ref {deployment.key_ref!r} not loaded")
 
-    # Reject provider/style mismatches that would never produce a working request.
     style = deployment.endpoint_style
+    # Reject provider/style mismatches that would never produce a working request.
     if style == "openai_direct" and deployment.provider != "openai":
         raise ValueError("openai_direct endpoint_style requires provider=openai")
     if style == "anthropic_direct" and deployment.provider != "anthropic":
@@ -99,6 +103,19 @@ def build_upstream_request(
     # constraint blocks new rows like this, but guard at runtime too.
     if style == "azure_foundry" and not deployment.api_version:
         raise ValueError("azure_foundry deployment requires api_version")
+
+
+def build_upstream_request(
+    *,
+    deployment: ModelDeployment,
+    body: dict,
+    path_tail: str,
+    incoming_headers: dict[str, str],
+    upstream_keys: dict[str, str],
+    raw_body: bytes | None = None,
+) -> "UpstreamRequest":
+    validate_deployment(deployment, upstream_keys)
+    style = deployment.endpoint_style
 
     key = upstream_keys[deployment.key_ref]
     extra_headers = _auth_headers(
