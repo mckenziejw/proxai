@@ -112,6 +112,58 @@ async def test_400_when_body_is_json_array(app, session):
     assert "object" in r.json()["error"]["message"].lower()
 
 @pytest.mark.asyncio
+async def test_413_when_body_exceeds_limit(app, session):
+    """A request with body larger than max_request_bytes must be rejected
+    with 413 before being buffered.  The handler also writes a usage row
+    tagged `payload_too_large`."""
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+    from ai_gateway.metering.writer import wait_pending
+
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    # Shrink the limit on the live app so the test can use a small payload.
+    app.state.settings.max_request_bytes = 1024
+    big_body = b'{"model":"claude-3","junk":"' + (b"x" * 2048) + b'"}'
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={
+                "authorization": f"Bearer {raw}",
+                "content-type": "application/json",
+            },
+            content=big_body,
+        )
+    assert r.status_code == 413
+    await wait_pending()
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == 413
+    assert rows[0].error_code == "payload_too_large"
+
+
+@pytest.mark.asyncio
+async def test_413_when_content_length_declares_too_much(app, session):
+    """If the client honestly declares a Content-Length larger than the
+    cap, reject before reading a single byte."""
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    app.state.settings.max_request_bytes = 1024
+    # TestClient computes Content-Length from `content`; set the body to
+    # 2 KiB to exceed the 1 KiB cap.
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={
+                "authorization": f"Bearer {raw}",
+                "content-type": "application/json",
+            },
+            content=b"x" * 2048,
+        )
+    assert r.status_code == 413
+
+
+@pytest.mark.asyncio
 async def test_400_when_body_is_invalid_utf8(app, session):
     """Non-UTF-8 bytes sent as application/json must produce 400, not 500.
     `json.loads` raises UnicodeDecodeError before JSONDecodeError on

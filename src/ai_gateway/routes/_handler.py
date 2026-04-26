@@ -8,7 +8,8 @@ from fastapi.responses import Response, StreamingResponse
 from ai_gateway.auth.authenticate import authenticate
 from ai_gateway.auth.resolver import resolve_model
 from ai_gateway.errors import (
-    ModelError, RateLimitError, ConcurrencyError, UpstreamError, GatewayError,
+    ModelError, PayloadTooLargeError, RateLimitError, ConcurrencyError,
+    UpstreamError, GatewayError,
 )
 from ai_gateway.metering.parsers import UsageParser
 from ai_gateway.metering.snapshot import UsageSnapshot
@@ -18,6 +19,40 @@ from ai_gateway.metrics import REQUEST_COUNT, UPSTREAM_LATENCY, UPSTREAM_TTFB, I
 from ai_gateway.upstream.request_builder import build_upstream_request
 
 log = logging.getLogger(__name__)
+
+
+async def _read_body_with_limit(request: Request, max_bytes: int) -> bytes:
+    """Read the full request body, rejecting if it exceeds *max_bytes*.
+
+    Two-step guard:
+
+    - If `Content-Length` is present and trustworthy, reject up front
+      with 413 — the client knew it was sending too much.
+    - Stream the body chunk-by-chunk so we can bail the moment the
+      running total exceeds the limit, without buffering the whole
+      thing.  This is the part that protects against a hostile client
+      sending a fake/missing Content-Length.
+    """
+    cl = request.headers.get("content-length")
+    if cl is not None:
+        try:
+            if int(cl) > max_bytes:
+                raise PayloadTooLargeError(
+                    f"request body declared {cl} bytes, limit is {max_bytes}"
+                )
+        except ValueError:
+            # Bogus Content-Length — fall through to streamed read with limit.
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise PayloadTooLargeError(
+                f"request body exceeded {max_bytes} bytes"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 def _error_response(e: GatewayError) -> Response:
     body = {"error": {"type": type(e).__name__, "message": str(e)}}
@@ -92,7 +127,12 @@ async def handle(
                     token = await authenticate(request.headers.get("authorization"), session=s)
 
                 # Body read + parse + type validation: no DB needed.
-                raw_body = await request.body()
+                # Streamed read with a size cap protects the worker from
+                # OOM under a hostile client that streams an unbounded
+                # body without an honest Content-Length.
+                raw_body = await _read_body_with_limit(
+                    request, app_state.settings.max_request_bytes,
+                )
                 try:
                     # `json.loads(bytes)` decodes UTF-8 implicitly, so
                     # invalid byte sequences raise UnicodeDecodeError —

@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     upstream_connect_timeout_s: float = 5.0
     upstream_read_timeout_s: float = 300.0
     metering_statement_timeout_ms: int = 2000
+    # Reject requests whose body exceeds this limit before buffering the
+    # full payload.  10 MiB is well above any realistic chat completion
+    # request (large multimodal images included) and small enough that
+    # an attacker can't OOM the worker by streaming a fake big body.
+    max_request_bytes: int = 10 * 1024 * 1024
 
 def load_upstream_keys(path: str) -> dict[str, str]:
     """Parse a `KEY=VALUE` secrets file into a dict.

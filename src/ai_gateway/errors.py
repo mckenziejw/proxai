@@ -14,6 +14,10 @@ class AllowlistError(GatewayError):
 class ModelError(GatewayError):
     status_code = 400
 
+class PayloadTooLargeError(GatewayError):
+    status_code = 413
+    error_code = "payload_too_large"
+
 class RateLimitError(GatewayError):
     status_code = 429
     error_code = "rate_limited"
