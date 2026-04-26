@@ -334,6 +334,12 @@ async def test_stream_connect_error_maps_to_502_with_usage_row(app, session, moc
         )
 
     assert r.status_code == 502
+    # Issue 8: synthesized error responses must be valid JSON, since the
+    # gateway serves them with `application/json`.
+    body_obj = r.json()
+    assert body_obj["error"]["type"] == "UpstreamError"
+    assert "transport error" in body_obj["error"]["message"].lower() or \
+           "connection refused" in body_obj["error"]["message"].lower()
     rows = (await session.execute(select(UsageEvent))).scalars().all()
     assert len(rows) == 1
     assert rows[0].status == 502
@@ -352,3 +358,46 @@ async def test_stream_connect_error_maps_to_502_with_usage_row(app, session, moc
             json={"model": "claude-3", "stream": False, "messages": []},
         )
     assert r2.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Issue 7: broader httpx exception coverage.  Previously only ConnectError
+# and TimeoutException were caught; ReadError / RemoteProtocolError /
+# WriteError leaked through as 500 internal_error.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc,expected_status", [
+    (httpx.ReadError("connection reset"), 502),
+    (httpx.RemoteProtocolError("invalid HTTP response"), 502),
+    (httpx.WriteError("broken pipe"), 502),
+    (httpx.PoolTimeout("pool exhausted"), 504),
+    (httpx.ReadTimeout("read timed out"), 504),
+])
+async def test_non_streaming_maps_transport_errors_to_502_or_504(
+    app, session, mock_upstream, exc, expected_status,
+):
+    """All httpx.TransportError subclasses must map to a gateway error
+    with a JSON body, not leak as `internal_error` 500."""
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    mock_upstream.post(url__startswith="https://foundry.test").mock(side_effect=exc)
+
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "stream": False, "messages": []},
+        )
+
+    assert r.status_code == expected_status
+    # Body is valid JSON with the gateway's standard error envelope.
+    body_obj = r.json()
+    assert body_obj["error"]["type"] == "UpstreamError"
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].error_code == "upstream_unreachable"
+    assert rows[0].status == expected_status
