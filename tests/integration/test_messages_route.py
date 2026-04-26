@@ -151,6 +151,28 @@ async def test_400_when_stream_is_int(app, session):
                    json={"model": "claude-3", "stream": 1})
     assert r.status_code == 400
 
+
+@pytest.mark.asyncio
+async def test_400_when_model_is_int_does_not_500(app, session):
+    """{"model": 123} should produce a clean 400 ModelError, not a 500
+    triggered by the metering writer's truncation calling len(int)."""
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+    from ai_gateway.metering.writer import wait_pending
+
+    raw, _ = await make_token(session)
+    with TestClient(app) as c:
+        r = c.post("/v1/messages",
+                   headers={"authorization": f"Bearer {raw}"},
+                   json={"model": 123})
+    assert r.status_code == 400
+    # The fallback model in the usage row got coerced to a string.
+    await wait_pending()
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == 400
+    assert rows[0].model_canonical == "123"
+
 @pytest.mark.asyncio
 async def test_upstream_5xx_passes_through(app, session, mock_upstream):
     raw, _ = await make_token(session)

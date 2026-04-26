@@ -103,6 +103,34 @@ async def test_under_limit_strings_pass_through_unchanged():
     assert payload.error_code == "ok"
 
 
+# ---------------------------------------------------------------------------
+# Issue 1: non-string fallback values must not crash truncation.  A client
+# sending {"model": 123} is well-formed JSON; resolver rejects it but the
+# GatewayError handler still builds a metering row from body.get("model").
+# ---------------------------------------------------------------------------
+
+def test_non_string_model_canonical_is_coerced_not_crashed():
+    payload = UsageRowPayload(
+        token_id=None, subject=None, session_id=None,
+        provider="anthropic", model_canonical=12345,  # type: ignore[arg-type]
+        upstream_url=None, status=400, stream=False,
+        usage=UsageSnapshot(), latency_ms=1, error_code=None,
+    )
+    # Coerced to a string in __post_init__; no len() of int here.
+    assert payload.model_canonical == "12345"
+
+
+def test_non_string_session_id_is_coerced():
+    payload = UsageRowPayload(
+        token_id=None, subject=None,
+        session_id=999,  # type: ignore[arg-type]
+        provider="anthropic", model_canonical="m", upstream_url=None,
+        status=200, stream=False, usage=UsageSnapshot(),
+        latency_ms=1, error_code=None,
+    )
+    assert payload.session_id == "999"
+
+
 @pytest.mark.asyncio
 async def test_configured_default_statement_timeout_is_used():
     """`configure_default_statement_timeout` must update the legacy default

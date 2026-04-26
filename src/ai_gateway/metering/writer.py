@@ -31,8 +31,20 @@ _MAX_UPSTREAM_URL_LEN = 500
 _MAX_ERROR_CODE_LEN = 50
 
 
-def _truncate(value: str | None, limit: int, *, field_name: str) -> str | None:
-    if value is None or len(value) <= limit:
+def _truncate(value, limit: int, *, field_name: str) -> str | None:
+    """Coerce-to-string then truncate to *limit*.  None passes through.
+
+    Tolerant of non-string input because the handler can hand us a
+    fallback `model` that came from the client request body
+    (`{"model": 123}` is well-formed JSON; resolver rejects it but we
+    still build a metering row in the GatewayError handler).  Calling
+    `len()` on an int would TypeError and turn a clean 400 into a 500.
+    """
+    if value is None:
+        return value
+    if not isinstance(value, str):
+        value = str(value)
+    if len(value) <= limit:
         return value
     log.debug(
         "metering: truncating %s from %d to %d chars",

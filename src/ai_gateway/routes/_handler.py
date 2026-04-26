@@ -112,14 +112,18 @@ async def handle(
                 # row" contract.
                 #
                 # `body` may be a non-dict here (the type check raises
-                # ModelError mid-parse), so guard the .get() call.
-                fb_model = body.get("model", "") if isinstance(body, dict) else ""
+                # ModelError mid-parse), so guard the .get() call.  Also
+                # coerce-to-str: clients sometimes send `{"model": 123}`
+                # which is well-formed JSON, and the metering writer's
+                # truncation would otherwise call len(int) and TypeError.
+                fb_model_raw = body.get("model", "") if isinstance(body, dict) else ""
+                fb_model = str(fb_model_raw) if fb_model_raw is not None else ""
                 metering.schedule(UsageRowPayload(
                     token_id=token.id if token else None,
                     subject=token.subject if token else None,
                     session_id=session_id,
                     provider=route_provider,
-                    model_canonical=fb_model or "",
+                    model_canonical=fb_model,
                     upstream_url=None, status=e.status_code, stream=False,
                     usage=UsageSnapshot(),
                     latency_ms=int((time.monotonic() - started) * 1000),
@@ -317,14 +321,15 @@ async def handle(
             # `body` is guaranteed to be a dict by the parse-and-type-check
             # above, but defensive isinstance keeps the catch-all from
             # turning into its own AttributeError if a future bug skips that
-            # validation.
-            fallback_model = body.get("model", "") if isinstance(body, dict) else ""
+            # validation.  Same coerce-to-str logic as the GatewayError path.
+            fallback_raw = body.get("model", "") if isinstance(body, dict) else ""
+            fallback_model = str(fallback_raw) if fallback_raw is not None else ""
             metering.schedule(UsageRowPayload(
                 token_id=token.id if token else None,
                 subject=token.subject if token else None,
                 session_id=session_id,
                 provider=route_provider,
-                model_canonical=deployment.canonical if deployment else (fallback_model or ""),
+                model_canonical=deployment.canonical if deployment else fallback_model,
                 upstream_url=deployment.base_url if deployment else None,
                 status=500, stream=False, usage=UsageSnapshot(),
                 latency_ms=int((time.monotonic() - started) * 1000),
