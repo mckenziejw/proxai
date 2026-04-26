@@ -79,28 +79,39 @@ async def handle(
     deferred_inflight_release = False
     try:
         try:
-            # Auth + model resolution (share one DB session)
+            # Two short DB windows instead of one long one.  The body
+            # read (`await request.body()`) can take arbitrarily long
+            # for slow clients; pinning a pool connection through it
+            # would let one slow uploader starve unrelated requests.
             try:
+                # Window 1: authenticate the bearer token.  Token is
+                # safe to access after the session closes because the
+                # session uses expire_on_commit=False.
                 async with db.session() as s:
                     token = await authenticate(request.headers.get("authorization"), session=s)
-                    raw_body = await request.body()
-                    try:
-                        body = json.loads(raw_body or b"{}")
-                    except json.JSONDecodeError:
-                        raise ModelError("request body is not valid JSON")
-                    if not isinstance(body, dict):
-                        # OpenAI/Anthropic both require a JSON object at the top
-                        # level; arrays/scalars are well-formed JSON but not
-                        # valid requests.  Catch here so the rest of the
-                        # handler can assume `body` is a dict.
-                        raise ModelError("request body must be a JSON object")
-                    # `stream` must be a real boolean.  bool("false") is True,
-                    # bool(0) is False — accepting these silently produces
-                    # split-brain behavior between the handler (truthiness) and
-                    # the request builder (`is True` identity check), e.g.
-                    # OpenAI streaming without stream_options.include_usage.
-                    if "stream" in body and not isinstance(body["stream"], bool):
-                        raise ModelError("'stream' must be a boolean")
+
+                # Body read + parse + type validation: no DB needed.
+                raw_body = await request.body()
+                try:
+                    body = json.loads(raw_body or b"{}")
+                except json.JSONDecodeError:
+                    raise ModelError("request body is not valid JSON")
+                if not isinstance(body, dict):
+                    # OpenAI/Anthropic both require a JSON object at the top
+                    # level; arrays/scalars are well-formed JSON but not
+                    # valid requests.  Catch here so the rest of the
+                    # handler can assume `body` is a dict.
+                    raise ModelError("request body must be a JSON object")
+                # `stream` must be a real boolean.  bool("false") is True,
+                # bool(0) is False — accepting these silently produces
+                # split-brain behavior between the handler (truthiness) and
+                # the request builder (`is True` identity check), e.g.
+                # OpenAI streaming without stream_options.include_usage.
+                if "stream" in body and not isinstance(body["stream"], bool):
+                    raise ModelError("'stream' must be a boolean")
+
+                # Window 2: resolve the requested model + allowlist.
+                async with db.session() as s:
                     deployment = await resolve_model(token, body, route_provider=route_provider, session=s)
             except GatewayError as e:
                 # Record an event for every request that reaches the handler,
