@@ -21,6 +21,11 @@ class Limiter:
         self._lock = asyncio.Lock()
 
     def _take(self, token) -> None:
+        # Defense in depth: the DB CHECK constraint rejects rpm_limit <= 0
+        # rows, but a hand-edited or pre-migration row could still slip
+        # through.  Without this guard we'd hit ZeroDivisionError below.
+        if token.rpm_limit <= 0:
+            raise RateLimitError("token has no rpm budget", retry_after=60)
         now = time.monotonic()
         b = self._buckets.get(token.id)
         if b is None:

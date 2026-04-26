@@ -16,10 +16,14 @@ async def make_token(session, *, rpm=60, conc=2, allowlist=None) -> tuple[str, T
     await session.commit()
     return raw, t
 
-async def make_deployment(session, *, canonical="claude-3", provider="anthropic") -> ModelDeployment:
+async def make_deployment(
+    session, *,
+    canonical="claude-3", provider="anthropic",
+    endpoint_style="azure_foundry",
+) -> ModelDeployment:
     d = ModelDeployment(
         canonical=canonical, provider=provider,
-        endpoint_style="azure_foundry",
+        endpoint_style=endpoint_style,
         base_url="https://foundry.test/anthropic/deployments/" + canonical,
         api_version="2024-05-01",
         key_ref="K_TEST", active=True,

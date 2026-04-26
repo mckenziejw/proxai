@@ -215,6 +215,43 @@ async def test_internal_error_returns_500_with_usage_row(app, session, mock_upst
 
 
 # ---------------------------------------------------------------------------
+# Issue 5: a misconfigured deployment row (provider/endpoint_style mismatch)
+# must produce a clear "deployment_misconfigured" error_code, not the
+# generic "internal_error".
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_deployment_provider_style_mismatch_returns_500_with_specific_code(
+    app, session, mock_upstream,
+):
+    from sqlalchemy import select
+    from ai_gateway.db import UsageEvent
+
+    raw, _ = await make_token(session)
+    # provider=anthropic but endpoint_style=openai_direct — request_builder
+    # rejects this combination with ValueError.
+    await make_deployment(
+        session, canonical="claude-3", provider="anthropic",
+        endpoint_style="openai_direct",
+    )
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}"},
+            json={"model": "claude-3", "messages": []},
+        )
+
+    assert r.status_code == 500
+    body_obj = r.json()
+    assert body_obj["error"]["type"] == "ConfigurationError"
+
+    rows = (await session.execute(select(UsageEvent))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == 500
+    assert rows[0].error_code == "deployment_misconfigured"
+
+
+# ---------------------------------------------------------------------------
 # Issue 1: streaming startup failures (UpstreamError on ctx.__aenter__)
 # must surface as 502/504 with a usage row, not as an unhandled 500.
 # ---------------------------------------------------------------------------

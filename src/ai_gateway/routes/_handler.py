@@ -130,23 +130,35 @@ async def handle(
                         upstream_keys=request.app.state.upstream_keys,
                         raw_body=raw_body,
                     )
-                except KeyError as exc:
-                    log.error("upstream key ref not found: %s", exc)
-                    # Refund the slot (admin misconfiguration, not the student's fault)
+                except (KeyError, ValueError) as exc:
+                    # Both indicate the deployment row is misconfigured (admin
+                    # error, not the student's fault) — refund the slot and
+                    # surface a 500 with a specific error_code so operators can
+                    # tell this apart from a generic internal_error in the logs.
+                    if isinstance(exc, KeyError):
+                        log.error("upstream key ref not found: %s", exc)
+                        error_code = "misconfigured_key"
+                        public_msg = "upstream key not configured"
+                    else:
+                        log.error(
+                            "deployment %r is misconfigured: %s",
+                            deployment.canonical, exc,
+                        )
+                        error_code = "deployment_misconfigured"
+                        public_msg = "deployment is misconfigured"
                     await _limiter.release(token)
                     slot_held = False
-                    err_payload = UsageRowPayload(
+                    schedule_usage(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
                         upstream_url=deployment.base_url,
                         status=500, stream=bool(body.get("stream")), usage=UsageSnapshot(),
                         latency_ms=int((time.monotonic() - started) * 1000),
-                        error_code="misconfigured_key",
-                    )
-                    schedule_usage(err_payload)
+                        error_code=error_code,
+                    ))
                     REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status="500").inc()
                     body_out = json.dumps({"error": {"type": "ConfigurationError",
-                                                      "message": "upstream key not configured"}})
+                                                      "message": public_msg}})
                     return Response(content=body_out, status_code=500, media_type="application/json")
 
                 stream_requested = bool(body.get("stream"))

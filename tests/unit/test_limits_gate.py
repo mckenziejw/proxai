@@ -108,3 +108,30 @@ async def test_acquire_release_directly():
     # slot released; acquire succeeds again
     await lim.acquire(t)
     await lim.release(t)
+
+
+# ---------------------------------------------------------------------------
+# Issue 3: defensive guard for rpm_limit <= 0 (a CHECK constraint at the DB
+# level prevents new such rows, but the limiter must not crash on legacy
+# rows or test fixtures with a zero/negative budget).
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_zero_rpm_limit_does_not_divide_by_zero():
+    lim = Limiter()
+    t = FakeToken(rpm=0, conc=1)
+    # Should raise RateLimitError, NOT ZeroDivisionError or any other.
+    with pytest.raises(RateLimitError):
+        await lim.acquire(t)
+    # Slot must not have been held — second acquire still succeeds-or-rejects
+    # cleanly without leaking state.
+    with pytest.raises(RateLimitError):
+        await lim.acquire(t)
+
+
+@pytest.mark.asyncio
+async def test_negative_rpm_limit_does_not_crash():
+    lim = Limiter()
+    t = FakeToken(rpm=-5, conc=1)
+    with pytest.raises(RateLimitError):
+        await lim.acquire(t)

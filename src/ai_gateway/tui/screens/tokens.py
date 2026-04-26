@@ -124,10 +124,20 @@ class AddTokenModal(Screen):
         subject = self.query_one("#subject", Input).value.strip()
         kind = self.query_one("#kind", Input).value.strip() or "student"
         course = self.query_one("#course", Input).value.strip() or None
-        rpm = int(self.query_one("#rpm", Input).value or "60")
-        conc = int(self.query_one("#conc", Input).value or "2")
+        try:
+            rpm = int(self.query_one("#rpm", Input).value or "60")
+            conc = int(self.query_one("#conc", Input).value or "2")
+        except ValueError:
+            self.notify("rpm and concurrency must be integers", severity="error")
+            return
         if not name or not subject:
-            self.notify("name and subject are required")
+            self.notify("name and subject are required", severity="error")
+            return
+        if kind not in ("student", "dev", "service"):
+            self.notify("kind must be student, dev, or service", severity="error")
+            return
+        if rpm <= 0 or conc <= 0:
+            self.notify("rpm and concurrency must be positive", severity="error")
             return
 
         raw = generate_token()

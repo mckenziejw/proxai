@@ -4,7 +4,7 @@ from textual.widgets import DataTable, Header, Footer, Input, Button, Label, Sel
 from textual.containers import Vertical, Horizontal
 from textual.binding import Binding
 from ai_gateway.db import session as db_session
-from ai_gateway.db import ModelDeployment, ENDPOINT_STYLES
+from ai_gateway.db import ModelDeployment, ENDPOINT_STYLES, PROVIDERS
 from ai_gateway.tui import queries
 
 class ModelsScreen(Screen):
@@ -58,7 +58,10 @@ class AddModelModal(Screen):
         yield Vertical(
             Label("New model deployment"),
             Input(placeholder="canonical (e.g. claude-sonnet-4-6)", id="canonical"),
-            Input(placeholder="provider (openai/anthropic)", id="provider"),
+            Select(
+                [(p, p) for p in PROVIDERS],
+                id="provider", prompt="provider", value=PROVIDERS[0],
+            ),
             Select(
                 [(s, s) for s in ENDPOINT_STYLES],
                 id="style", prompt="endpoint_style", value=ENDPOINT_STYLES[0],
@@ -77,7 +80,7 @@ class AddModelModal(Screen):
             api_version = self.query_one("#ver", Input).value.strip() or None
             s.add(ModelDeployment(
                 canonical=self.query_one("#canonical", Input).value.strip(),
-                provider=self.query_one("#provider", Input).value.strip(),
+                provider=str(self.query_one("#provider", Select).value),
                 endpoint_style=str(self.query_one("#style", Select).value),
                 base_url=self.query_one("#url", Input).value.strip(),
                 api_version=api_version,

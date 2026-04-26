@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Integer,
+    BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer,
     LargeBinary, PrimaryKeyConstraint, SmallInteger, String, text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -16,6 +16,14 @@ ENDPOINT_STYLES = ("azure_foundry", "openai_direct", "anthropic_direct")
 
 class Token(Base):
     __tablename__ = "tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('student', 'dev', 'service')",
+            name="ck_tokens_kind",
+        ),
+        CheckConstraint("rpm_limit > 0", name="ck_tokens_rpm_limit_positive"),
+        CheckConstraint("concurrency_limit > 0", name="ck_tokens_concurrency_limit_positive"),
+    )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True, nullable=False)
@@ -41,6 +49,16 @@ class TokenModelAllowlist(Base):
 
 class ModelDeployment(Base):
     __tablename__ = "model_deployments"
+    __table_args__ = (
+        CheckConstraint(
+            "provider IN ('openai', 'anthropic')",
+            name="ck_model_deployments_provider",
+        ),
+        CheckConstraint(
+            "endpoint_style IN ('azure_foundry', 'openai_direct', 'anthropic_direct')",
+            name="ck_model_deployments_endpoint_style",
+        ),
+    )
 
     canonical: Mapped[str] = mapped_column(String(100), primary_key=True)
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
