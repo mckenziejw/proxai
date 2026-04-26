@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import select
@@ -82,6 +83,14 @@ def build_app(settings: Settings | None = None) -> FastAPI:
                     await closer()
                 except Exception:
                     log.exception("lifespan teardown step %s raised; ignoring", name)
+            # In multiprocess Prometheus mode, mark this worker's pid as
+            # dead so its file shards are dropped from future scrapes.
+            if "PROMETHEUS_MULTIPROC_DIR" in os.environ:
+                try:
+                    from prometheus_client import multiprocess
+                    multiprocess.mark_process_dead(os.getpid())
+                except Exception:
+                    log.exception("prometheus mark_process_dead failed; ignoring")
 
     app = FastAPI(title="ai-gateway", lifespan=_lifespan)
     # Lightweight state: available immediately so tests can override

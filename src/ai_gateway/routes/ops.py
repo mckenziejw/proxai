@@ -1,12 +1,28 @@
 import json
 import logging
+import os
 from fastapi import APIRouter, Request, Response
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from sqlalchemy import select, text
 from ai_gateway.db import ModelDeployment
 from ai_gateway.upstream.request_builder import validate_deployment
 
 log = logging.getLogger(__name__)
+
+
+def _metrics_registry():
+    """Return the registry to scrape.  In multiprocess mode (production
+    with `uvicorn --workers N`), prometheus_client writes per-process
+    files under PROMETHEUS_MULTIPROC_DIR; we have to instantiate a
+    fresh CollectorRegistry on every scrape and let MultiProcessCollector
+    aggregate the files.  Without this each scrape only saw the metrics
+    of the worker it happened to land on."""
+    if "PROMETHEUS_MULTIPROC_DIR" in os.environ:
+        from prometheus_client import CollectorRegistry, multiprocess
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)
+        return registry
+    return REGISTRY
 
 router = APIRouter()
 
@@ -80,4 +96,4 @@ async def readyz(request: Request):
 
 @router.get("/metrics")
 async def metrics():
-    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+    return Response(generate_latest(_metrics_registry()), media_type=CONTENT_TYPE_LATEST)

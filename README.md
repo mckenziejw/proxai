@@ -44,7 +44,7 @@ telemetry is too coarse for cost attribution.
 | POST   | `/v1/chat/completions`     | OpenAI chat completion format. Streaming ok. |
 | GET    | `/healthz`                 | Liveness. 200 if the process is up.       |
 | GET    | `/readyz`                  | Readiness. 503 if DB unreachable or no active model deployments. |
-| GET    | `/metrics`                 | Prometheus text format.                   |
+| GET    | `/metrics`                 | Prometheus text format. Multi-worker safe via multiprocess mode (see below). |
 
 Auth header: `Authorization: Bearer glk_<base64url>`. Optional
 `X-Lab-Session: <id>` attributes the request to a session for analytics.
@@ -325,3 +325,29 @@ Logs are JSON-structured to `/var/log/ai-gateway/`.
   inspect `error_code` (`rate_limited` vs `concurrency_cap`).
 - **Investigate a slow request.** Check `latency_ms` in `usage_events`; cross-
   reference the `upstream_latency_seconds` Prometheus histogram.
+
+## Prometheus multiprocess mode
+
+The systemd unit and Docker image both run uvicorn with multiple
+workers (`--workers 4` and `--workers 2` respectively).  Each worker is
+its own process with its own counter/gauge/histogram values; without
+multiprocess mode every `/metrics` scrape would only see one worker's
+metrics, undercounting requests, inflight, and rate-limit hits.
+
+The fix:
+
+- `PROMETHEUS_MULTIPROC_DIR` is set in both deployments
+  (`/tmp/prometheus-multiproc`).  prometheus_client writes
+  per-process file shards there instead of in-process state.
+- `/metrics` builds a fresh `CollectorRegistry` on every scrape and
+  uses `MultiProcessCollector` to aggregate the shards across all
+  live workers.
+- The container entrypoint and the systemd `ExecStartPre` both
+  ensure the dir exists and is wiped of stale shards before uvicorn
+  starts.
+- Each worker's lifespan teardown calls
+  `multiprocess.mark_process_dead(getpid())` so its shards are
+  dropped from future scrapes.
+
+If `PROMETHEUS_MULTIPROC_DIR` is unset (single-process dev runs,
+unit tests), `/metrics` falls back to the default in-process registry.

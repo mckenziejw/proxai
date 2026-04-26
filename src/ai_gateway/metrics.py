@@ -12,6 +12,11 @@ UPSTREAM_LATENCY = Histogram(
 INFLIGHT = Gauge(
     "gateway_inflight", "In-flight requests per route",
     ["route"],
+    # Sum across live workers in multiprocess mode (production runs
+    # uvicorn with `--workers 4`; without this each scrape would only
+    # see one worker's count).  Ignored when PROMETHEUS_MULTIPROC_DIR
+    # is unset.
+    multiprocess_mode="livesum",
 )
 RATE_LIMIT_HITS = Counter(
     "gateway_rate_limit_hits_total", "Total rate-limit rejections",
