@@ -5,8 +5,26 @@ from copy import deepcopy
 from urllib.parse import urlencode
 from ai_gateway.db import ModelDeployment
 
-# Headers we never forward upstream
-_STRIPPED = {"authorization", "host", "content-length"}
+# Headers we forward upstream verbatim from the client.  Anything not on
+# this allowlist is dropped — auth headers we replace, hop-by-hop headers
+# (RFC 7230 sec. 6.1) would break the upstream connection, and gateway-host
+# metadata (`X-Forwarded-*`, `Cookie`, `User-Agent`) leaks information about
+# our network to the upstream vendor.
+#
+# The auth headers required by each upstream (`api-key`, `Authorization`,
+# `x-api-key`, `anthropic-version`) are injected by `_auth_headers()` and
+# overwrite any client-supplied value via the explicit-update at the end of
+# `_merged_headers()`.  `content-type` is forwarded so OpenAI/Anthropic know
+# how to parse the body.  `accept` is forwarded so SSE negotiation works.
+_FORWARDED_HEADERS = {
+    "content-type",
+    "accept",
+    "accept-encoding",
+    "anthropic-version",
+    "anthropic-beta",
+    "openai-beta",
+    "openai-organization",
+}
 
 @dataclass
 class UpstreamRequest:
@@ -19,9 +37,8 @@ class UpstreamRequest:
 def _merged_headers(incoming: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in incoming.items():
-        if k.lower() in _STRIPPED:
-            continue
-        out[k] = v
+        if k.lower() in _FORWARDED_HEADERS:
+            out[k] = v
     out.update(extra)
     return out
 

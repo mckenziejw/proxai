@@ -11,10 +11,22 @@ from ai_gateway.metrics import METERING_WRITE_FAILURES
 log = logging.getLogger(__name__)
 
 _pending: set[asyncio.Task] = set()
+_default_statement_timeout_ms: int = 2000
 
-def schedule_usage(p: "UsageRowPayload", *, statement_timeout_ms: int = 2000) -> None:
+def configure_default_statement_timeout(ms: int) -> None:
+    """Set the default statement_timeout used by schedule_usage / write_usage.
+
+    Call once at app startup with the value from
+    Settings.metering_statement_timeout_ms.  Tests may also call this to
+    override.
+    """
+    global _default_statement_timeout_ms
+    _default_statement_timeout_ms = int(ms)
+
+def schedule_usage(p: "UsageRowPayload", *, statement_timeout_ms: int | None = None) -> None:
     """Fire-and-forget schedule of write_usage. Failures are logged inside write_usage."""
-    task = asyncio.create_task(write_usage(p, statement_timeout_ms=statement_timeout_ms))
+    ms = statement_timeout_ms if statement_timeout_ms is not None else _default_statement_timeout_ms
+    task = asyncio.create_task(write_usage(p, statement_timeout_ms=ms))
     _pending.add(task)
     task.add_done_callback(_pending.discard)
 
@@ -37,7 +49,9 @@ class UsageRowPayload:
     latency_ms: int
     error_code: str | None
 
-async def write_usage(p: UsageRowPayload, *, statement_timeout_ms: int = 2000) -> None:
+async def write_usage(p: UsageRowPayload, *, statement_timeout_ms: int | None = None) -> None:
+    if statement_timeout_ms is None:
+        statement_timeout_ms = _default_statement_timeout_ms
     try:
         async with db_session.session() as s:
             await s.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))

@@ -48,15 +48,20 @@ def test_metrics_includes_gateway_series(db_inited):
     assert "gateway_upstream_latency_seconds" in text
 
 def test_readyz_db_error_returns_well_formed_json(monkeypatch):
-    """When the DB is unreachable /readyz must return 503 with valid JSON."""
+    """When the DB is unreachable /readyz must return 503 with valid JSON
+    that does NOT leak DB hostnames, ports, or driver internals."""
     from ai_gateway.db import session as db_sess
-    db_sess.init("postgresql+asyncpg://x:x@127.0.0.1:1/nope")
-    monkeypatch.setenv("GATEWAY_DB_URL", "postgresql+asyncpg://x:x@127.0.0.1:1/nope")
+    db_sess.init("postgresql+asyncpg://leaky-host:1/nope-db")
+    monkeypatch.setenv("GATEWAY_DB_URL", "postgresql+asyncpg://leaky-host:1/nope-db")
     app = build_app()
     with TestClient(app) as c:
         r = c.get("/readyz")
     assert r.status_code == 503
     data = json.loads(r.text)
-    assert "status" in data
-    assert "error" in data
     assert data["status"] == "db_error"
+    assert "error" in data
+    # Generic message — must not surface the connection string or driver detail.
+    leaky_substrings = ["leaky-host", "nope-db", "asyncpg", "psycopg", "Connection refused"]
+    body = r.text.lower()
+    for s in leaky_substrings:
+        assert s.lower() not in body, f"/readyz response leaked {s!r}"

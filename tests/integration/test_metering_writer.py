@@ -47,3 +47,35 @@ async def test_schedule_and_wait_writes_row(session, db_inited):
     await wait_pending()
     rows = (await session.execute(select(UsageEvent))).scalars().all()
     assert len(rows) == 1
+
+@pytest.mark.asyncio
+async def test_configured_default_statement_timeout_is_used(session, db_inited, monkeypatch):
+    """schedule_usage with no override must use the value set by
+    configure_default_statement_timeout — wire-through for
+    GATEWAY_METERING_STATEMENT_TIMEOUT_MS."""
+    from ai_gateway.metering import writer as w
+
+    captured: list[int] = []
+
+    real_write_usage = w.write_usage
+
+    async def spy(payload, *, statement_timeout_ms=None):
+        captured.append(statement_timeout_ms if statement_timeout_ms is not None
+                        else w._default_statement_timeout_ms)
+        await real_write_usage(payload, statement_timeout_ms=statement_timeout_ms)
+
+    monkeypatch.setattr(w, "write_usage", spy)
+
+    w.configure_default_statement_timeout(7777)
+    try:
+        schedule_usage(UsageRowPayload(
+            token_id=None, subject="s", session_id=None,
+            provider="anthropic", model_canonical="m", upstream_url=None,
+            status=200, stream=False, usage=UsageSnapshot(),
+            latency_ms=1, error_code=None,
+        ))
+        await wait_pending()
+    finally:
+        w.configure_default_statement_timeout(2000)  # restore default
+
+    assert captured == [7777]

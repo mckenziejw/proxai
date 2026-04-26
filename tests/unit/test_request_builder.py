@@ -229,3 +229,52 @@ def test_unknown_endpoint_style_raises():
             path_tail="/v1/messages",
             incoming_headers={}, upstream_keys=KEYS,
         )
+
+# ---------------------------------------------------------------------------
+# Header allowlist
+# ---------------------------------------------------------------------------
+
+def test_only_allowlisted_headers_forwarded():
+    """Hop-by-hop and gateway-host headers must not reach upstream."""
+    req = build_upstream_request(
+        deployment=_dep("anthropic"),
+        body={"model": "m", "max_tokens": 1},
+        path_tail="/v1/messages",
+        incoming_headers={
+            # allowlisted — must pass
+            "content-type": "application/json",
+            "accept": "text/event-stream",
+            "accept-encoding": "gzip",
+            "anthropic-beta": "prompt-caching-2024-07-31",
+            # hop-by-hop / never-forward — must be dropped
+            "Connection": "keep-alive",
+            "Keep-Alive": "timeout=5",
+            "Transfer-Encoding": "chunked",
+            "Upgrade": "websocket",
+            "Proxy-Authorization": "Basic xxx",
+            # gateway-host metadata — must be dropped (privacy)
+            "X-Forwarded-For": "10.0.0.1",
+            "X-Forwarded-Proto": "https",
+            "Forwarded": "for=10.0.0.1",
+            "X-Real-IP": "10.0.0.1",
+            "Cookie": "sid=abc123",
+            "User-Agent": "openai-python/1.30.0",
+            # gateway-internal — must be dropped
+            "X-Lab-Session": "lab-42",
+        },
+        upstream_keys=KEYS,
+    )
+    forwarded = {k.lower() for k in req.headers}
+    # passes
+    assert "content-type" in forwarded
+    assert "accept" in forwarded
+    assert "accept-encoding" in forwarded
+    assert "anthropic-beta" in forwarded
+    # auth-injected
+    assert "x-api-key" in forwarded
+    assert "anthropic-version" in forwarded
+    # dropped
+    for h in ("connection", "keep-alive", "transfer-encoding", "upgrade",
+              "proxy-authorization", "x-forwarded-for", "x-forwarded-proto",
+              "forwarded", "x-real-ip", "cookie", "user-agent", "x-lab-session"):
+        assert h not in forwarded, f"{h} must not be forwarded upstream"
