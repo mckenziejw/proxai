@@ -23,12 +23,17 @@ class Settings(BaseSettings):
 def load_upstream_keys(path: str) -> dict[str, str]:
     """Parse a `KEY=VALUE` secrets file into a dict.
 
-    Empty values (lines like `KEY=`) are treated as missing — they would
-    otherwise produce blank-credential upstream requests that the readiness
-    check can't distinguish from a properly-loaded key.  Skipping them
-    here makes /readyz flip to `missing_upstream_keys` for any deployment
-    that references such a row, exactly as if the entry weren't present
-    at all.
+    Behavior:
+
+    - Lines starting with `#` and blank lines are ignored.
+    - Surrounding whitespace is stripped from key and value.
+    - A pair of matching surrounding quotes (`"..."` or `'...'`) is
+      stripped from the value, mirroring `.env` convention.  Without
+      this, `OPENAI_API_KEY="sk-..."` would store the literal string
+      `"sk-..."` (quotes included), pass /readyz (non-empty), and
+      then fail upstream auth at runtime.
+    - Empty values (`KEY=`) are treated as missing — same effect as
+      omitting the line entirely.
     """
     p = Path(path)
     if not p.exists():
@@ -43,6 +48,9 @@ def load_upstream_keys(path: str) -> dict[str, str]:
         k, _, v = line.partition("=")
         k = k.strip()
         v = v.strip()
+        # Strip a single layer of matching surrounding quotes.
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
         if not v:
             continue
         out[k] = v

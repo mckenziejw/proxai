@@ -33,3 +33,23 @@ def test_load_upstream_keys_skips_empty_values(tmp_path):
     )
     keys = load_upstream_keys(str(secrets))
     assert keys == {"OPENAI_API_KEY": "sk-real"}
+
+
+def test_load_upstream_keys_strips_matching_quotes(tmp_path):
+    """`.env`-style quoted values must produce the unquoted secret —
+    otherwise `OPENAI_API_KEY="sk-..."` stores the literal quotes,
+    passes /readyz, and 401s at upstream auth."""
+    secrets = tmp_path / "secrets.env"
+    secrets.write_text(
+        'OPENAI_API_KEY="sk-double-quoted"\n'
+        "ANTHROPIC_API_KEY='sk-ant-single-quoted'\n"
+        # Mismatched/single-side quotes are NOT stripped — that's a
+        # legitimate value with quote characters in it.
+        'BARE_KEY=sk-no-quotes\n'
+        'WEIRD_KEY="unbalanced\n'
+    )
+    keys = load_upstream_keys(str(secrets))
+    assert keys["OPENAI_API_KEY"] == "sk-double-quoted"
+    assert keys["ANTHROPIC_API_KEY"] == "sk-ant-single-quoted"
+    assert keys["BARE_KEY"] == "sk-no-quotes"
+    assert keys["WEIRD_KEY"] == '"unbalanced'
