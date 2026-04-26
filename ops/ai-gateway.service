@@ -17,7 +17,10 @@ Environment=GATEWAY_WORKERS=4
 # config.load_upstream_keys, and exposing the keys through the process
 # environment would leak them via /proc/PID/environ and to any child
 # process — defeating the README's "keys live only in RAM" claim.
-EnvironmentFile=/etc/ai-gateway/gateway.env
+# Leading `-` makes the file optional: defaults declared via
+# `Environment=` above are sufficient on their own, so a deploy that
+# only needs to set GATEWAY_DB_URL can skip gateway.env entirely.
+EnvironmentFile=-/etc/ai-gateway/gateway.env
 # Prometheus multiprocess mode: required because we run uvicorn with
 # multiple workers.  Without this, each /metrics scrape only sees one
 # worker's counters.  PrivateTmp=true gives each unit a fresh /tmp
