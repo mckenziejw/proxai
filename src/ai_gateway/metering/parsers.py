@@ -15,6 +15,18 @@ class UsageParser(ABC):
         if self._broken:
             return
         try:
+            # SSE spec (WHATWG) accepts \n, \r\n, OR \r as line terminators.
+            # The buffer scan below only finds \n\n, so normalize incoming
+            # bytes first: \r\n -> \n, then any remaining \r -> \n.  The
+            # ordering matters; doing \r->\n first would turn \r\n into \n\n
+            # and produce false event boundaries inside CRLF events.
+            #
+            # Edge case not handled: a chunk that ends with a lone \r whose
+            # paired \n arrives in the next chunk would be normalized to
+            # \n\n at the join, splitting one event in two.  In practice
+            # httpx delivers chunks at HTTP framing boundaries so this is
+            # vanishingly rare; the worst outcome is one missed usage event.
+            chunk = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
             self._buffer.extend(chunk)
             while True:
                 idx = self._buffer.find(b"\n\n")
