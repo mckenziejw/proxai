@@ -112,6 +112,22 @@ async def test_400_when_body_is_json_array(app, session):
     assert "object" in r.json()["error"]["message"].lower()
 
 @pytest.mark.asyncio
+async def test_400_when_body_is_invalid_utf8(app, session):
+    """Non-UTF-8 bytes sent as application/json must produce 400, not 500.
+    `json.loads` raises UnicodeDecodeError before JSONDecodeError on
+    invalid UTF-8; only the latter was being caught."""
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}", "content-type": "application/json"},
+            content=b'\xff\xfe invalid utf-8',
+        )
+    assert r.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_400_when_body_is_json_scalar(app, session):
     raw, _ = await make_token(session)
     await make_deployment(session, canonical="claude-3", provider="anthropic")

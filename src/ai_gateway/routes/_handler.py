@@ -94,8 +94,11 @@ async def handle(
                 # Body read + parse + type validation: no DB needed.
                 raw_body = await request.body()
                 try:
+                    # `json.loads(bytes)` decodes UTF-8 implicitly, so
+                    # invalid byte sequences raise UnicodeDecodeError —
+                    # not JSONDecodeError.  Treat both as bad-input 400.
                     body = json.loads(raw_body or b"{}")
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, UnicodeDecodeError):
                     raise ModelError("request body is not valid JSON")
                 if not isinstance(body, dict):
                     # OpenAI/Anthropic both require a JSON object at the top
