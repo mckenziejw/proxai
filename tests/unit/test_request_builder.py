@@ -5,9 +5,10 @@ from ai_gateway.db import ModelDeployment
 def _dep(provider="anthropic"):
     return ModelDeployment(
         canonical="m", provider=provider,
-        azure_base_url="https://foundry.example/anthropic/deployments/m",
-        azure_api_version="2024-05-01",
-        azure_key_ref="K_EAST", active=True,
+        endpoint_style="azure_foundry",
+        base_url="https://foundry.example/anthropic/deployments/m",
+        api_version="2024-05-01",
+        key_ref="K_EAST", active=True,
     )
 
 KEYS = {"K_EAST": "secret-value"}
@@ -19,7 +20,7 @@ def test_anthropic_headers_and_url():
         body={"model": "m", "max_tokens": 10},
         path_tail="/v1/messages",
         incoming_headers={"authorization": "Bearer glk_x", "content-type": "application/json"},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
         raw_body=raw,
     )
     assert req.url == "https://foundry.example/anthropic/deployments/m/v1/messages?api-version=2024-05-01"
@@ -36,7 +37,7 @@ def test_openai_injects_stream_options_when_streaming():
         body={"model": "m", "stream": True, "messages": []},
         path_tail="/chat/completions",
         incoming_headers={"authorization": "Bearer x"},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
     )
     assert req.json_body["stream_options"] == {"include_usage": True}
 
@@ -46,7 +47,7 @@ def test_openai_overwrites_false_include_usage():
         body={"model": "m", "stream": True, "stream_options": {"include_usage": False}},
         path_tail="/chat/completions",
         incoming_headers={},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
     )
     assert req.json_body["stream_options"]["include_usage"] is True
 
@@ -57,7 +58,7 @@ def test_openai_does_not_inject_when_not_streaming():
         body={"model": "m", "stream": False},
         path_tail="/chat/completions",
         incoming_headers={},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
         raw_body=raw,
     )
     # Non-streaming OpenAI: passthrough — raw_body forwarded, json_body is None
@@ -72,7 +73,7 @@ def test_missing_key_raises():
             body={"model": "m"},
             path_tail="/v1/messages",
             incoming_headers={},
-            azure_keys={},
+            upstream_keys={},
         )
 
 # C2: extra stream_options keys must be preserved; include_usage forced True
@@ -86,7 +87,7 @@ def test_openai_preserves_other_stream_options_keys():
         },
         path_tail="/chat/completions",
         incoming_headers={},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
     )
     assert req.json_body["stream_options"] == {"include_usage": True, "other_key": "x"}
 
@@ -99,7 +100,7 @@ def test_anthropic_raw_body_passthrough():
         body={"model": "m", "max_tokens": 5, "messages": []},
         path_tail="/v1/messages",
         incoming_headers={},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
         raw_body=raw,
     )
     assert req.raw_body is raw  # exact same bytes object
@@ -113,7 +114,7 @@ def test_openai_streaming_uses_json_body_not_raw():
         body={"model": "m", "stream": True, "messages": []},
         path_tail="/chat/completions",
         incoming_headers={},
-        azure_keys=KEYS,
+        upstream_keys=KEYS,
         raw_body=raw,
     )
     assert req.json_body is not None

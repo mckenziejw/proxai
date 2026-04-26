@@ -1,4 +1,4 @@
-from ai_gateway.config import Settings, load_azure_keys
+from ai_gateway.config import Settings, load_upstream_keys
 
 def test_settings_reads_env(monkeypatch):
     monkeypatch.setenv("GATEWAY_DB_URL", "postgresql+asyncpg://u:p@h/db")
@@ -12,11 +12,11 @@ def test_settings_reads_env(monkeypatch):
     assert s.default_rpm == 120
     assert s.default_concurrency == 4
 
-def test_load_azure_keys_from_file(tmp_path, monkeypatch):
+def test_load_upstream_keys_from_file(tmp_path):
     secrets = tmp_path / "secrets.env"
-    secrets.write_text("AZURE_KEY_EAST=abc123\nAZURE_KEY_WEST=def456\n")
-    keys = load_azure_keys(str(secrets))
-    assert keys == {"AZURE_KEY_EAST": "abc123", "AZURE_KEY_WEST": "def456"}
+    secrets.write_text("OPENAI_API_KEY=abc123\nANTHROPIC_API_KEY=def456\n")
+    keys = load_upstream_keys(str(secrets))
+    assert keys == {"OPENAI_API_KEY": "abc123", "ANTHROPIC_API_KEY": "def456"}
 
-def test_load_azure_keys_missing_file_returns_empty(tmp_path):
-    assert load_azure_keys(str(tmp_path / "missing.env")) == {}
+def test_load_upstream_keys_missing_file_returns_empty(tmp_path):
+    assert load_upstream_keys(str(tmp_path / "missing.env")) == {}

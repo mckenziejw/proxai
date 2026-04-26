@@ -13,7 +13,7 @@ def app(monkeypatch, db_inited):
     monkeypatch.setenv("GATEWAY_DB_URL",
         "postgresql+asyncpg://gateway:gateway@localhost/gateway_test")
     app = build_app()
-    app.state.azure_keys = {"K_TEST": "secret"}
+    app.state.upstream_keys = {"K_TEST": "secret"}
     return app
 
 @pytest.mark.asyncio
@@ -139,22 +139,22 @@ async def test_concurrency_slot_held_during_streaming(app, session):
     await lim.release(token_row)
 
 # ---------------------------------------------------------------------------
-# C3: missing Azure key → 500 with "misconfigured_key" error_code + usage row
+# C3: missing upstream key → 500 with "misconfigured_key" error_code + usage row
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_missing_azure_key_returns_500_with_usage_row(app, session, mock_upstream):
-    """A deployment whose azure_key_ref is absent from app.state.azure_keys
+async def test_missing_upstream_key_returns_500_with_usage_row(app, session, mock_upstream):
+    """A deployment whose key_ref is absent from app.state.upstream_keys
     must return 500 with error code "misconfigured_key" and write a usage row.
     """
     from sqlalchemy import select
     from ai_gateway.db import UsageEvent
 
     raw, _ = await make_token(session)
-    # Deployment uses key ref "K_TEST" but we will remove it from azure_keys
+    # Deployment uses key ref "K_TEST" but we will remove it from upstream_keys
     await make_deployment(session, canonical="claude-3", provider="anthropic")
     # Remove the key so the gateway has no way to authenticate with upstream
-    app.state.azure_keys = {}  # K_TEST is gone
+    app.state.upstream_keys = {}  # K_TEST is gone
 
     with TestClient(app) as c:
         r = c.post(

@@ -12,6 +12,7 @@ class Base(DeclarativeBase):
 
 TOKEN_KINDS = ("student", "dev", "service")
 PROVIDERS = ("openai", "anthropic")
+ENDPOINT_STYLES = ("azure_foundry", "openai_direct", "anthropic_direct")
 
 class Token(Base):
     __tablename__ = "tokens"
@@ -43,9 +44,10 @@ class ModelDeployment(Base):
 
     canonical: Mapped[str] = mapped_column(String(100), primary_key=True)
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
-    azure_base_url: Mapped[str] = mapped_column(String(500), nullable=False)
-    azure_api_version: Mapped[str] = mapped_column(String(50), nullable=False)
-    azure_key_ref: Mapped[str] = mapped_column(String(100), nullable=False)
+    endpoint_style: Mapped[str] = mapped_column(String(32), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    api_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    key_ref: Mapped[str] = mapped_column(String(100), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 class UsageEvent(Base):
@@ -58,7 +60,7 @@ class UsageEvent(Base):
     session_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
     model_canonical: Mapped[str] = mapped_column(String(100), nullable=False)
-    azure_deployment: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    upstream_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     status: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     stream: Mapped[bool] = mapped_column(Boolean, nullable=False)
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)

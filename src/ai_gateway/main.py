@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from ai_gateway.config import Settings, load_azure_keys
+from ai_gateway.config import Settings, load_upstream_keys
 from ai_gateway.db import session as db_session
 from ai_gateway.upstream import client as upstream_client
 from ai_gateway.metering.writer import wait_pending
@@ -19,7 +19,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     db_session.init(settings.db_url)
     upstream_client.init(settings.upstream_connect_timeout_s, settings.upstream_read_timeout_s)
     app = FastAPI(title="ai-gateway", lifespan=_lifespan)
-    app.state.azure_keys = load_azure_keys(settings.secrets_file)
+    app.state.upstream_keys = load_upstream_keys(settings.secrets_file)
     app.state.settings = settings
     app.include_router(ops.router)
     from ai_gateway.routes import messages as messages_route, chat_completions as chat_route

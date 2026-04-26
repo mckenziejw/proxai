@@ -23,8 +23,9 @@ async def test_readyz_requires_active_deployment(app, session):
         assert r.status_code == 503  # no deployments yet
 
         session.add(ModelDeployment(canonical="m", provider="anthropic",
-                                    azure_base_url="u", azure_api_version="v",
-                                    azure_key_ref="K", active=True))
+                                    endpoint_style="azure_foundry",
+                                    base_url="u", api_version="v",
+                                    key_ref="K", active=True))
         await session.commit()
 
         r = c.get("/readyz")

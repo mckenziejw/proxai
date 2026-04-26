@@ -12,7 +12,7 @@ FIX = Path(__file__).parent.parent / "fixtures" / "sse"
 @pytest.fixture
 def app(db_inited):
     app = build_app()
-    app.state.azure_keys = {"K_TEST": "secret"}
+    app.state.upstream_keys = {"K_TEST": "secret"}
     return app
 
 @pytest.mark.asyncio

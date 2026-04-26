@@ -30,13 +30,13 @@ def build_upstream_request(
     body: dict,
     path_tail: str,
     incoming_headers: dict[str, str],
-    azure_keys: dict[str, str],
+    upstream_keys: dict[str, str],
     raw_body: bytes | None = None,
 ) -> "UpstreamRequest":
-    if deployment.azure_key_ref not in azure_keys:
-        raise KeyError(f"azure key ref {deployment.azure_key_ref!r} not loaded")
+    if deployment.key_ref not in upstream_keys:
+        raise KeyError(f"upstream key ref {deployment.key_ref!r} not loaded")
 
-    key = azure_keys[deployment.azure_key_ref]
+    key = upstream_keys[deployment.key_ref]
 
     if deployment.provider == "openai":
         headers = _merged_headers(incoming_headers, {"api-key": key})
@@ -73,8 +73,8 @@ def build_upstream_request(
         raise ValueError(f"unsupported provider: {deployment.provider}")
 
     url = (
-        deployment.azure_base_url.rstrip("/")
+        deployment.base_url.rstrip("/")
         + path_tail
-        + "?" + urlencode({"api-version": deployment.azure_api_version})
+        + "?" + urlencode({"api-version": deployment.api_version})
     )
     return UpstreamRequest(url=url, headers=headers, json_body=json_body, raw_body=effective_raw_body)

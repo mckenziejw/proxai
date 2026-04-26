@@ -19,9 +19,10 @@ async def make_token(session, *, rpm=60, conc=2, allowlist=None) -> tuple[str, T
 async def make_deployment(session, *, canonical="claude-3", provider="anthropic") -> ModelDeployment:
     d = ModelDeployment(
         canonical=canonical, provider=provider,
-        azure_base_url="https://foundry.test/anthropic/deployments/" + canonical,
-        azure_api_version="2024-05-01",
-        azure_key_ref="K_TEST", active=True,
+        endpoint_style="azure_foundry",
+        base_url="https://foundry.test/anthropic/deployments/" + canonical,
+        api_version="2024-05-01",
+        key_ref="K_TEST", active=True,
     )
     session.add(d)
     await session.commit()

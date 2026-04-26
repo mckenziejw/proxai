@@ -93,7 +93,7 @@ async def handle(
                         session_id=session_id,
                         provider=route_provider,
                         model_canonical=body.get("model", "") or "",
-                        azure_deployment=None, status=e.status_code, stream=False,
+                        upstream_url=None, status=e.status_code, stream=False,
                         usage=UsageSnapshot(),
                         latency_ms=int((time.monotonic() - started) * 1000),
                         error_code=e.error_code or type(e).__name__.lower(),
@@ -109,7 +109,7 @@ async def handle(
                 schedule_usage(UsageRowPayload(
                     token_id=token.id, subject=token.subject, session_id=session_id,
                     provider=route_provider, model_canonical=deployment.canonical,
-                    azure_deployment=deployment.azure_base_url,
+                    upstream_url=deployment.base_url,
                     status=e.status_code, stream=False, usage=UsageSnapshot(),
                     latency_ms=int((time.monotonic() - started) * 1000),
                     error_code=e.error_code,
@@ -127,18 +127,18 @@ async def handle(
                     req = build_upstream_request(
                         deployment=deployment, body=body, path_tail=path_tail,
                         incoming_headers=dict(request.headers),
-                        azure_keys=request.app.state.azure_keys,
+                        upstream_keys=request.app.state.upstream_keys,
                         raw_body=raw_body,
                     )
                 except KeyError as exc:
-                    log.error("azure key ref not found: %s", exc)
+                    log.error("upstream key ref not found: %s", exc)
                     # Refund the slot (admin misconfiguration, not the student's fault)
                     await _limiter.release(token)
                     slot_held = False
                     err_payload = UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
-                        azure_deployment=deployment.azure_base_url,
+                        upstream_url=deployment.base_url,
                         status=500, stream=bool(body.get("stream")), usage=UsageSnapshot(),
                         latency_ms=int((time.monotonic() - started) * 1000),
                         error_code="misconfigured_key",
@@ -158,7 +158,7 @@ async def handle(
                         schedule_usage(UsageRowPayload(
                             token_id=token.id, subject=token.subject, session_id=session_id,
                             provider=route_provider, model_canonical=deployment.canonical,
-                            azure_deployment=deployment.azure_base_url,
+                            upstream_url=deployment.base_url,
                             status=e.status_code, stream=False, usage=UsageSnapshot(),
                             latency_ms=int((time.monotonic() - started) * 1000),
                             error_code=e.error_code,
@@ -175,7 +175,7 @@ async def handle(
                     schedule_usage(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
-                        azure_deployment=deployment.azure_base_url,
+                        upstream_url=deployment.base_url,
                         status=upstream_resp.status_code, stream=False, usage=snap,
                         latency_ms=int((time.monotonic() - started) * 1000),
                         error_code=error_code,
@@ -200,7 +200,7 @@ async def handle(
                     schedule_usage(UsageRowPayload(
                         token_id=token.id, subject=token.subject, session_id=session_id,
                         provider=route_provider, model_canonical=deployment.canonical,
-                        azure_deployment=deployment.azure_base_url,
+                        upstream_url=deployment.base_url,
                         status=upstream_resp.status_code, stream=True, usage=UsageSnapshot(),
                         latency_ms=int((time.monotonic() - started) * 1000),
                         error_code=err_code,
@@ -230,7 +230,7 @@ async def handle(
                     upstream_ctx=ctx,
                     token_id=token.id, subject=token.subject, session_id=session_id,
                     provider=route_provider, model_canonical=deployment.canonical,
-                    azure_deployment=deployment.azure_base_url,
+                    upstream_url=deployment.base_url,
                     started_monotonic=started, stream=True,
                     on_finish=_on_finish,
                 )
@@ -266,7 +266,7 @@ async def handle(
                 session_id=session_id,
                 provider=route_provider,
                 model_canonical=deployment.canonical if deployment else body.get("model", "") or "",
-                azure_deployment=deployment.azure_base_url if deployment else None,
+                upstream_url=deployment.base_url if deployment else None,
                 status=500, stream=False, usage=UsageSnapshot(),
                 latency_ms=int((time.monotonic() - started) * 1000),
                 error_code="internal_error",

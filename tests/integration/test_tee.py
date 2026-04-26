@@ -32,7 +32,7 @@ async def test_forwards_and_parses_then_writes(monkeypatch):
     gen = tee_stream(
         upstream_resp=resp, parser=FakeParser(),
         token_id=None, subject="s", session_id=None,
-        provider="anthropic", model_canonical="m", azure_deployment="u",
+        provider="anthropic", model_canonical="m", upstream_url="u",
         started_monotonic=0.0, stream=True,
     )
     out = b"".join([c async for c in gen])
@@ -54,7 +54,7 @@ async def test_upstream_stream_error_recorded(monkeypatch):
     gen = tee_stream(
         upstream_resp=resp, parser=FakeParser(),
         token_id=None, subject=None, session_id=None,
-        provider="anthropic", model_canonical="m", azure_deployment="u",
+        provider="anthropic", model_canonical="m", upstream_url="u",
         started_monotonic=0.0, stream=True,
     )
     collected = []
@@ -74,7 +74,7 @@ async def test_client_disconnect_recorded(monkeypatch):
     gen = tee_stream(
         upstream_resp=resp, parser=FakeParser(),
         token_id=None, subject=None, session_id=None,
-        provider="anthropic", model_canonical="m", azure_deployment="u",
+        provider="anthropic", model_canonical="m", upstream_url="u",
         started_monotonic=0.0, stream=True,
     )
     it = gen.__aiter__()

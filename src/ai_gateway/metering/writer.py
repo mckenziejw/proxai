@@ -30,7 +30,7 @@ class UsageRowPayload:
     session_id: str | None
     provider: str
     model_canonical: str
-    azure_deployment: str | None
+    upstream_url: str | None
     status: int
     stream: bool
     usage: UsageSnapshot
@@ -44,7 +44,7 @@ async def write_usage(p: UsageRowPayload, *, statement_timeout_ms: int = 2000) -
             s.add(UsageEvent(
                 token_id=p.token_id, subject=p.subject, session_id=p.session_id,
                 provider=p.provider, model_canonical=p.model_canonical,
-                azure_deployment=p.azure_deployment, status=p.status, stream=p.stream,
+                upstream_url=p.upstream_url, status=p.status, stream=p.stream,
                 input_tokens=p.usage.input_tokens, output_tokens=p.usage.output_tokens,
                 cache_read_tokens=p.usage.cache_read_tokens,
                 cache_write_tokens=p.usage.cache_write_tokens,

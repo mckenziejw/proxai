@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 async def tee_stream(
     *, upstream_resp, parser: UsageParser,
     token_id: UUID | None, subject: str | None, session_id: str | None,
-    provider: str, model_canonical: str, azure_deployment: str | None,
+    provider: str, model_canonical: str, upstream_url: str | None,
     started_monotonic: float, stream: bool,
     upstream_ctx=None,
     on_finish: Callable[[], Awaitable[None]] | None = None,
@@ -67,7 +67,7 @@ async def tee_stream(
         await write_usage(UsageRowPayload(
             token_id=token_id, subject=subject, session_id=session_id,
             provider=provider, model_canonical=model_canonical,
-            azure_deployment=azure_deployment, status=status, stream=stream,
+            upstream_url=upstream_url, status=status, stream=stream,
             usage=parser.snapshot(),
             latency_ms=int((time.monotonic() - started_monotonic) * 1000),
             error_code=error_code,

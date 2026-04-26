@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     upstream_read_timeout_s: float = 300.0
     metering_statement_timeout_ms: int = 2000
 
-def load_azure_keys(path: str) -> dict[str, str]:
+def load_upstream_keys(path: str) -> dict[str, str]:
     p = Path(path)
     if not p.exists():
         return {}

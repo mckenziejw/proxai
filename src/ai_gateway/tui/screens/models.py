@@ -18,7 +18,10 @@ class ModelsScreen(Screen):
         yield Header()
         self.table = DataTable()
         self.table.cursor_type = "row"
-        self.table.add_columns("Canonical", "Provider", "Base URL", "API version", "Key ref", "Active")
+        self.table.add_columns(
+            "Canonical", "Provider", "Endpoint style", "Base URL",
+            "API version", "Key ref", "Active",
+        )
         yield self.table
         yield Footer()
 
@@ -29,8 +32,8 @@ class ModelsScreen(Screen):
         self.table.clear()
         for m in await queries.list_models():
             self.table.add_row(
-                m.canonical, m.provider, m.azure_base_url,
-                m.azure_api_version, m.azure_key_ref, "yes" if m.active else "no",
+                m.canonical, m.provider, m.endpoint_style, m.base_url,
+                m.api_version or "", m.key_ref, "yes" if m.active else "no",
             )
 
     async def action_toggle_active(self) -> None:
@@ -56,9 +59,13 @@ class AddModelModal(Screen):
             Label("New model deployment"),
             Input(placeholder="canonical (e.g. claude-sonnet-4-6)", id="canonical"),
             Input(placeholder="provider (openai/anthropic)", id="provider"),
-            Input(placeholder="azure_base_url", id="url"),
-            Input(placeholder="azure_api_version", id="ver"),
-            Input(placeholder="azure_key_ref", id="key"),
+            Input(
+                placeholder="endpoint_style (azure_foundry/openai_direct/anthropic_direct)",
+                id="style",
+            ),
+            Input(placeholder="base_url", id="url"),
+            Input(placeholder="api_version (Azure only; blank for direct)", id="ver"),
+            Input(placeholder="key_ref (env var name in secrets.env)", id="key"),
             Horizontal(Button("Create", id="create"), Button("Cancel", id="cancel")),
         )
 
@@ -67,12 +74,14 @@ class AddModelModal(Screen):
             self.app.pop_screen()
             return
         async with db_session.session() as s:
+            api_version = self.query_one("#ver", Input).value.strip() or None
             s.add(ModelDeployment(
                 canonical=self.query_one("#canonical", Input).value.strip(),
                 provider=self.query_one("#provider", Input).value.strip(),
-                azure_base_url=self.query_one("#url", Input).value.strip(),
-                azure_api_version=self.query_one("#ver", Input).value.strip(),
-                azure_key_ref=self.query_one("#key", Input).value.strip(),
+                endpoint_style=self.query_one("#style", Input).value.strip(),
+                base_url=self.query_one("#url", Input).value.strip(),
+                api_version=api_version,
+                key_ref=self.query_one("#key", Input).value.strip(),
                 active=True,
             ))
             await s.commit()
