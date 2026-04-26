@@ -21,6 +21,45 @@ from ai_gateway.upstream.request_builder import build_upstream_request
 log = logging.getLogger(__name__)
 
 
+# Upstream response headers we forward downstream.  Allowlist instead
+# of denylist for the same reasons request-header forwarding uses one:
+# hop-by-hop headers (connection, transfer-encoding, content-encoding,
+# content-length) and headers that FastAPI manages itself
+# (content-length again) must not pass through, while operationally
+# meaningful signals (rate-limit info, request IDs, retry advice) must.
+_FORWARDED_RESPONSE_HEADERS = frozenset({
+    "content-type",
+    "retry-after",
+    "request-id",
+    "x-request-id",
+    "cache-control",
+    "date",
+    # SSE-specific anti-buffering hint to nginx-style proxies.
+    "x-accel-buffering",
+})
+
+# Prefix matches for vendor-specific signals: rate limits and
+# attribution headers we want operators and clients to see.
+_FORWARDED_RESPONSE_PREFIXES = (
+    "x-ratelimit-",
+    "anthropic-",
+    "x-anthropic-",
+    "openai-",
+    "x-openai-",
+)
+
+
+def _select_response_headers(upstream_headers) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in upstream_headers.items():
+        kl = k.lower()
+        if kl in _FORWARDED_RESPONSE_HEADERS or any(
+            kl.startswith(p) for p in _FORWARDED_RESPONSE_PREFIXES
+        ):
+            out[k] = v
+    return out
+
+
 async def _read_body_with_limit(request: Request, max_bytes: int) -> bytes:
     """Read the full request body, rejecting if it exceeds *max_bytes*.
 
@@ -284,7 +323,7 @@ async def handle(
                     return Response(
                         content=upstream_resp.content,
                         status_code=upstream_resp.status_code,
-                        media_type=upstream_resp.headers.get("content-type", "application/json"),
+                        headers=_select_response_headers(upstream_resp.headers),
                     )
 
                 # Streaming path — connect/timeout errors during stream
@@ -347,8 +386,16 @@ async def handle(
                         error_code=err_code,
                     ))
                     REQUEST_COUNT.labels(route=path_tail, provider=route_provider, status=str(upstream_resp.status_code)).inc()
-                    return Response(content=body_bytes, status_code=upstream_resp.status_code,
-                                    media_type=media_type)
+                    # Forward upstream headers (Retry-After, x-ratelimit-*,
+                    # request-id, etc.) — but if our body-read fell back
+                    # to the synthesized JSON envelope, force the
+                    # content-type to application/json to match.
+                    headers = _select_response_headers(upstream_resp.headers)
+                    if media_type == "application/json":
+                        headers["content-type"] = "application/json"
+                    return Response(content=body_bytes,
+                                    status_code=upstream_resp.status_code,
+                                    headers=headers)
 
                 parser = UsageParser.for_provider(route_provider)
                 # Streaming records time-to-first-byte into a separate
@@ -388,7 +435,7 @@ async def handle(
                 return StreamingResponse(
                     gen,
                     status_code=upstream_resp.status_code,
-                    media_type=upstream_resp.headers.get("content-type", "text/event-stream"),
+                    headers=_select_response_headers(upstream_resp.headers),
                 )
             finally:
                 # Release the concurrency slot for all non-streaming exit paths.

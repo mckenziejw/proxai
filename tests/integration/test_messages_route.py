@@ -112,6 +112,43 @@ async def test_400_when_body_is_json_array(app, session):
     assert "object" in r.json()["error"]["message"].lower()
 
 @pytest.mark.asyncio
+async def test_upstream_response_headers_are_forwarded(app, session, mock_upstream):
+    """Operationally meaningful upstream headers (Retry-After,
+    x-ratelimit-*, request-id, vendor-specific signals) must reach the
+    client.  Hop-by-hop and not-on-allowlist headers must not."""
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    mock_upstream.post(url__startswith="https://foundry.test").mock(
+        return_value=httpx.Response(
+            200,
+            json={"usage": {"input_tokens": 1, "output_tokens": 1}},
+            headers={
+                # Allowlisted — must pass
+                "Retry-After": "30",
+                "X-Request-ID": "req_abc123",
+                "X-RateLimit-Remaining": "999",
+                "anthropic-ratelimit-tokens-remaining": "1000",
+                "openai-organization": "org-test",
+                # Not on allowlist — must be dropped
+                "Set-Cookie": "tracking=xyz",
+                "X-Internal-Trace-Id": "should-not-leak",
+            },
+        ))
+    with TestClient(app) as c:
+        r = c.post("/v1/messages",
+                   headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "claude-3", "stream": False, "messages": []})
+    assert r.status_code == 200
+    assert r.headers.get("Retry-After") == "30"
+    assert r.headers.get("X-Request-ID") == "req_abc123"
+    assert r.headers.get("X-RateLimit-Remaining") == "999"
+    assert r.headers.get("anthropic-ratelimit-tokens-remaining") == "1000"
+    assert r.headers.get("openai-organization") == "org-test"
+    assert "Set-Cookie" not in r.headers
+    assert "X-Internal-Trace-Id" not in r.headers
+
+
+@pytest.mark.asyncio
 async def test_413_when_body_exceeds_limit(app, session):
     """A request with body larger than max_request_bytes must be rejected
     with 413 before being buffered.  The handler also writes a usage row
