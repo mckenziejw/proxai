@@ -1,20 +1,25 @@
 # AI Gateway
 
-Self-hosted HTTP gateway proxying OpenAI- and Anthropic-format API calls to
-Azure Foundry. Authenticates with locally issued bearer tokens, rate-limits
-per token, and records per-request usage (including cache hits) in Postgres.
+Self-hosted HTTP gateway proxying OpenAI- and Anthropic-format API calls
+to a configurable upstream — Azure Foundry, OpenAI direct, or Anthropic
+direct, selected per-deployment via the `endpoint_style` column.
+Authenticates with locally issued bearer tokens, rate-limits per token,
+and records per-request usage (including cache hits) in Postgres.
 
 ## Source of truth
 
-The two docs under `docs/superpowers/` are authoritative for design and
-sequencing:
+The two docs under `docs/superpowers/` describe the original 34-task build
+and remain useful as historical reference:
 
 - **Design spec:** `docs/superpowers/specs/2026-04-23-ai-gateway-proxy-design.md`
 - **Implementation plan:** `docs/superpowers/plans/2026-04-23-ai-gateway-proxy.md`
-  (34 tasks with exact code, run commands, and commit messages)
 
-To execute the plan, use the `superpowers:subagent-driven-development` skill
-if subagents are available, otherwise `superpowers:executing-plans`.
+Note: those docs predate the multi-upstream rename. Where they refer to
+`azure_base_url`, `azure_api_version`, `azure_key_ref`, `app.state.azure_keys`,
+`load_azure_keys`, or `usage_events.azure_deployment`, the current code uses
+`base_url`, `api_version`, `key_ref`, `app.state.upstream_keys`,
+`load_upstream_keys`, and `usage_events.upstream_url` respectively, plus a
+new `endpoint_style` column on `model_deployments`.
 
 ## Environment prerequisites (verify before Task 1)
 
@@ -57,21 +62,21 @@ Once prerequisites are in place, the plan's standard loop is:
 Each task in the plan ends with a `git commit` — follow them as written so the
 history reads cleanly phase-by-phase.
 
-## Architecture (from the plan; implement as you go)
+## Architecture
 
     src/ai_gateway/
-      config.py          settings + Azure key loader
+      config.py          settings + upstream key loader
       errors.py          exception hierarchy
       main.py            FastAPI app factory
       db/                SQLAlchemy models, async session, Alembic
       auth/              token auth + model resolver
       limits/            token-bucket RPM + concurrency gate
-      upstream/          httpx forwarder + request builder
+      upstream/          httpx forwarder + request builder (branches on endpoint_style)
       metering/          SSE parsers + streaming tee + best-effort writer
       routes/            /v1/messages, /v1/chat/completions, ops endpoints
       tui/               Textual admin (tokens, models, allowlist, usage, status)
 
-## Non-obvious design points (from the spec)
+## Non-obvious design points
 
 - Metering writes are **best-effort**. A DB failure must never fail or block a
   proxy request — log and drop the row.
@@ -79,7 +84,15 @@ history reads cleanly phase-by-phase.
   capture `usage` without materializing the full response body.
 - For OpenAI streaming, the request builder **must inject**
   `stream_options: {include_usage: true}` (overwriting any `false` the client
-  sent) so the final `usage` event appears in the stream.
+  sent) so the final `usage` event appears in the stream. This is a function
+  of the *provider* (wire format), not the *endpoint_style* (where to send) —
+  direct OpenAI streaming gets the inject too.
+- `endpoint_style` and `provider` are related but not identical. `provider`
+  drives wire-format choices (which route accepts the request, which SSE
+  parser, whether stream_options injection runs). `endpoint_style` drives
+  URL composition and auth header. Validation in `request_builder.py` rejects
+  combinations that can never produce a working request
+  (`openai_direct` × `provider=anthropic`, etc).
 
 ## Coding conventions
 
@@ -171,8 +184,9 @@ for things ruff won't catch.
   `host`, `content-length` before forwarding. If you need a new
   passthrough header, add it to an explicit allowlist, not by trimming
   `_STRIPPED`.
-- Azure keys are loaded from the secrets file into `app.state.azure_keys`
-  (RAM only). Never put them in `UsageEvent`, a log line, or the DB.
+- Upstream keys (Azure, OpenAI, Anthropic) are loaded from the secrets file
+  into `app.state.upstream_keys` (RAM only). Never put them in `UsageEvent`,
+  a log line, or the DB.
 
 ### Tests
 

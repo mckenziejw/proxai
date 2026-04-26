@@ -1,20 +1,24 @@
 # AI Gateway
 
-Self-hosted HTTP gateway that fronts OpenAI- and Anthropic-format API calls and
-forwards them to Azure Foundry using centrally-managed Azure keys. Issues
-per-student bearer tokens, rate-limits and concurrency-caps per token, and
-records every request (including cache hits) to Postgres for billing and
-analytics.
+Self-hosted HTTP gateway that fronts OpenAI- and Anthropic-format API calls
+and forwards them to a configurable upstream — Azure Foundry, OpenAI direct,
+or Anthropic direct. Issues per-student bearer tokens, rate-limits and
+concurrency-caps per token, and records every request (including cache hits)
+to Postgres for billing and analytics.
 
-Built for hands-on AI training labs where per-student Azure key provisioning
-is operationally untenable and Foundry's aggregate usage telemetry is too
-coarse for cost attribution.
+Built for hands-on AI training labs where per-student vendor key
+provisioning is operationally untenable and the upstream's aggregate usage
+telemetry is too coarse for cost attribution.
 
 ## Features
 
 - **Drop-in API shim.** OpenAI SDKs (`/v1/chat/completions`) and Anthropic SDKs
   (`/v1/messages`) work unchanged — just point them at the gateway and use a
-  `glk_…` bearer token instead of an Azure or vendor key.
+  `glk_…` bearer token instead of a vendor key.
+- **Multi-upstream.** Each model deployment row has an `endpoint_style`
+  (`azure_foundry`, `openai_direct`, or `anthropic_direct`). The gateway
+  composes the right URL and auth header per style, so the same gateway
+  process can fan out to a mix of upstreams.
 - **Streaming passthrough.** SSE is forwarded byte-for-byte (`aiter_raw`); a
   parallel tee parses `usage` events for metering without buffering the
   response.
@@ -97,20 +101,46 @@ All runtime settings come from `GATEWAY_*` environment variables
 | `GATEWAY_UPSTREAM_READ_TIMEOUT_S`        | `300.0`                                               | httpx read timeout (s)               |
 | `GATEWAY_METERING_STATEMENT_TIMEOUT_MS`  | `2000`                                                | Postgres statement_timeout for usage writes |
 
-### Azure keys
+### Upstream keys
 
 The secrets file is a plain `KEY=VALUE` list — no shell expansion, no quotes.
 `#` starts a comment. File mode must be `0600`.
 
 ```
-AZURE_KEY_CLAUDE_SONNET=...
-AZURE_KEY_GPT4O=...
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+# Azure Foundry — one entry per deployment
+# AZURE_KEY_CLAUDE_SONNET=...
+# AZURE_KEY_GPT4O=...
 ```
 
-Key names must match the `azure_key_ref` column on `model_deployments` rows.
-Keys live only in RAM (`app.state.azure_keys`); they are never logged or
-persisted. `systemctl reload ai-gateway` re-reads this file without dropping
-connections.
+Key names must match the `key_ref` column on `model_deployments` rows.
+Keys live only in RAM (`app.state.upstream_keys`); they are never logged
+or persisted. `systemctl reload ai-gateway` re-reads this file without
+dropping connections.
+
+### Model deployments
+
+Each row in `model_deployments` declares one upstream target:
+
+| Column           | Notes                                                          |
+| ---------------- | -------------------------------------------------------------- |
+| `canonical`      | The model name clients send in the request body (`gpt-4o`, …) |
+| `provider`       | Wire format: `openai` or `anthropic`                           |
+| `endpoint_style` | `azure_foundry` \| `openai_direct` \| `anthropic_direct`       |
+| `base_url`       | URL prefix; for Foundry this includes the deployment path      |
+| `api_version`    | Required for `azure_foundry`; nullable for direct              |
+| `key_ref`        | Env-var name in `secrets.env` whose value is the upstream key  |
+| `active`         | Inactive rows are not selectable                               |
+
+URL composition by style:
+
+- `azure_foundry`: `{base_url}{path_tail}?api-version={api_version}`,
+  auth via `api-key` (OpenAI shape) or `x-api-key` (Anthropic shape).
+- `openai_direct`: `{base_url}{path_tail}`,
+  auth via `Authorization: Bearer {key}`. Set `base_url=https://api.openai.com/v1`.
+- `anthropic_direct`: `{base_url}{path_tail}`,
+  auth via `x-api-key` + `anthropic-version`. Set `base_url=https://api.anthropic.com`.
 
 ## Tokens and allowlists
 
@@ -128,7 +158,8 @@ Each token has:
 
 The RPM bucket and concurrency semaphore live in each worker's memory. With
 4 workers, the effective per-token RPM is `4 × rpm_limit` — acceptable as a
-guardrail, not a billing boundary (Azure's own spend cap is the hard limit).
+guardrail, not a billing boundary (the upstream's own spend cap is the
+hard limit).
 
 ## Metering
 
@@ -142,7 +173,7 @@ Every request that reaches the route handler writes one row to
 | `token_id`, `subject`| Subject is denormalized so analytics survive token deletion |
 | `session_id`         | From `X-Lab-Session`                                        |
 | `provider`           | `openai` or `anthropic`                                     |
-| `model_canonical`, `azure_deployment` | Which model / Azure URL served this         |
+| `model_canonical`, `upstream_url`     | Which model / upstream base URL served this |
 | `status`             | HTTP status returned to client                              |
 | `stream`             | Was this a streaming request                                |
 | `input_tokens`, `output_tokens`       | Prompt / completion token counts            |
@@ -185,9 +216,9 @@ Default screen is **Tokens**. Global keybinds:
 ```
             ┌─────────────┐
 Client ───▶ │  FastAPI    │ ──▶ auth ──▶ limits ──▶ upstream ──▶ Azure Foundry
-            │  (4 workers)│       │         │           │
-            └─────────────┘       ▼         ▼           ▼
-                          ┌─────────────────────────────────┐
+            │  (4 workers)│       │         │           │              ── or ──
+            └─────────────┘       ▼         ▼           ▼              api.openai.com
+                          ┌─────────────────────────────────┐          api.anthropic.com
                           │          metering (tee)         │
                           └─────────────────┬───────────────┘
                                             ▼
@@ -196,6 +227,9 @@ Client ───▶ │  FastAPI    │ ──▶ auth ──▶ limits ──�
                                             │
                                    gateway-admin (TUI, over SSH)
 ```
+
+The upstream is selected per request from the model deployment row's
+`endpoint_style` column.
 
 Per-module layout (`src/ai_gateway/`):
 
@@ -207,7 +241,7 @@ metering/       SSE parsers (OpenAI, Anthropic), streaming tee, best-effort writ
 routes/         /v1/messages, /v1/chat/completions, ops endpoints; shared _handler
 db/             SQLAlchemy models + Alembic migrations
 tui/            Textual admin app (tokens, models, usage, status, allowlist modal)
-config.py       Settings + Azure key loader
+config.py       Settings + upstream key loader
 main.py         FastAPI factory + lifespan
 cli.py          gateway-admin entrypoint
 errors.py       GatewayError hierarchy
@@ -241,7 +275,8 @@ commit messages).
 3. Copy `ops/ai-gateway.service` to `/etc/systemd/system/`.
 4. Create `/etc/ai-gateway/gateway.env` with at least `GATEWAY_DB_URL`.
 5. Copy `ops/secrets.env.example` to `/etc/ai-gateway/secrets.env`, fill in
-   Azure keys, `chmod 0600`.
+   the upstream keys you need (Azure keys, `OPENAI_API_KEY`,
+   `ANTHROPIC_API_KEY`), `chmod 0600`.
 6. `systemctl daemon-reload && systemctl enable --now ai-gateway`.
 
 The unit runs 4 uvicorn workers as `gateway:gateway`, runs
@@ -253,7 +288,7 @@ Logs are JSON-structured to `/var/log/ai-gateway/`.
 
 ## Runbook
 
-- **Rotate an Azure key.** Edit `/etc/ai-gateway/secrets.env`,
+- **Rotate an upstream key.** Edit `/etc/ai-gateway/secrets.env`,
   `systemctl reload ai-gateway`.
 - **Revoke a token.** `gateway-admin` → Tokens → `r`.
 - **Add a model.** `gateway-admin` → Models (`m`) → `a`.
