@@ -105,38 +105,68 @@ class UsageParser(ABC):
         raise ValueError(f"unknown provider: {provider}")
 
 
+def _field_value(line: bytes, prefix: bytes) -> bytes | None:
+    """Return the field value if *line* starts with *prefix*, else None.
+
+    Handles both `data:` and `data: ` per the SSE spec, which says a
+    single leading U+0020 SPACE in the value is stripped.
+    """
+    if not line.startswith(prefix):
+        return None
+    rest = line[len(prefix):]
+    if rest.startswith(b" "):
+        rest = rest[1:]
+    return rest
+
+
+def _join_data_lines(raw: bytes) -> bytes | None:
+    """Concatenate every `data:` line in an event with `\\n` per spec.
+
+    Returns None if the event has no `data:` lines.  SSE-spec multi-line
+    data: e.g. ``data: {\\ndata:   "k": 1\\ndata: }`` becomes
+    ``{\\n  "k": 1\\n}`` — JSON-parseable as one object instead of three
+    decoder failures on partial lines.
+    """
+    parts: list[bytes] = []
+    for line in raw.split(b"\n"):
+        v = _field_value(line, b"data:")
+        if v is not None:
+            parts.append(v)
+    if not parts:
+        return None
+    return b"\n".join(parts)
+
+
 class OpenAIUsageParser(UsageParser):
     def _handle_event(self, raw: bytes) -> None:
-        # Each event is one or more "data: ..." lines
-        for line in raw.split(b"\n"):
-            if not line.startswith(b"data: "):
-                continue
-            payload = line[len(b"data: "):].strip()
-            if payload == b"[DONE]":
-                continue
-            try:
-                obj = json.loads(payload)
-            except json.JSONDecodeError:
-                continue
-            usage = obj.get("usage")
-            if isinstance(usage, dict):
-                self._snapshot.input_tokens = usage.get("prompt_tokens")
-                self._snapshot.output_tokens = usage.get("completion_tokens")
-                details = usage.get("prompt_tokens_details") or {}
-                if isinstance(details, dict):
-                    self._snapshot.cache_read_tokens = details.get("cached_tokens")
+        payload = _join_data_lines(raw)
+        if payload is None:
+            return
+        if payload.strip() == b"[DONE]":
+            return
+        try:
+            obj = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            self._snapshot.input_tokens = usage.get("prompt_tokens")
+            self._snapshot.output_tokens = usage.get("completion_tokens")
+            details = usage.get("prompt_tokens_details") or {}
+            if isinstance(details, dict):
+                self._snapshot.cache_read_tokens = details.get("cached_tokens")
 
 
 class AnthropicUsageParser(UsageParser):
     def _handle_event(self, raw: bytes) -> None:
-        # Anthropic events have `event: <name>` + `data: <json>` lines
+        # Anthropic events have an `event: <name>` line plus one or more
+        # `data:` lines whose values concatenate per spec.
         event_name = None
-        data_payload = None
         for line in raw.split(b"\n"):
-            if line.startswith(b"event: "):
-                event_name = line[len(b"event: "):].strip().decode("ascii", "ignore")
-            elif line.startswith(b"data: "):
-                data_payload = line[len(b"data: "):].strip()
+            v = _field_value(line, b"event:")
+            if v is not None:
+                event_name = v.strip().decode("ascii", "ignore")
+        data_payload = _join_data_lines(raw)
         if data_payload is None:
             return
         try:

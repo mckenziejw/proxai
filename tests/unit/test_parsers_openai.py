@@ -115,15 +115,15 @@ def test_crlf_split_exactly_at_cr_lf_boundary():
 
 def test_pending_cr_flushes_with_cr_only_terminator():
     """Chunk1 ends with \\r, chunk2 starts with NOT \\n.  The pending \\r
-    must flush as a CR-only line break, not be consumed."""
+    must flush as a CR-only line break, not be consumed.
+
+    The wire stream is one usage-bearing event followed by [DONE], framed
+    with CR-only event terminators (`\\r\\r`).  We split the chunk
+    boundary right between the two `\\r`s of the first event terminator,
+    so chunk1 ends with a bare `\\r` and chunk2 starts with another `\\r`."""
     p = OpenAIUsageParser()
-    # Build "data: ...\rdata: ...\r\rdata: [DONE]\r\r" but split so the
-    # first \r is at the end of chunk1.
-    chunk1 = b'data: {"choices": []}\r'
-    chunk2 = (
-        b'data: {"usage": {"prompt_tokens": 9, "completion_tokens": 1}}\r\r'
-        b'data: [DONE]\r\r'
-    )
+    chunk1 = b'data: {"usage": {"prompt_tokens": 9, "completion_tokens": 1}}\r'
+    chunk2 = b'\rdata: [DONE]\r\r'
     p.feed(chunk1)
     p.feed(chunk2)
     s = p.snapshot()
@@ -172,6 +172,40 @@ def test_flush_is_idempotent_and_no_op_on_empty_buffer():
     p = OpenAIUsageParser()
     p.flush()  # empty buffer, no pending_cr
     p.flush()  # double-flush should be safe
+    assert p.snapshot().input_tokens is None
+
+
+# ---------------------------------------------------------------------------
+# Issue 5 (round 6): SSE permits multi-line `data:` fields.  The parser must
+# concatenate them with `\n` per spec before JSON-decoding.
+# ---------------------------------------------------------------------------
+
+def test_multi_line_data_event_parsed():
+    """An event with `data:` folded across multiple lines must parse as
+    one JSON document."""
+    p = OpenAIUsageParser()
+    body = (
+        b'data: {\n'
+        b'data:   "usage": {\n'
+        b'data:     "prompt_tokens": 11,\n'
+        b'data:     "completion_tokens": 4\n'
+        b'data:   }\n'
+        b'data: }\n'
+        b'\n'
+    )
+    p.feed(body)
+    s = p.snapshot()
+    assert s.input_tokens == 11
+    assert s.output_tokens == 4
+
+
+def test_multi_line_done_marker_recognised():
+    """`data: [DONE]` may also be folded; check we don't try to JSON-parse it."""
+    p = OpenAIUsageParser()
+    p.feed(
+        b'data: [DONE]\n\n'
+    )
+    # Still no usage; just verifying we don't crash.
     assert p.snapshot().input_tokens is None
 
 

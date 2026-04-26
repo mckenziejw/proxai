@@ -58,6 +58,36 @@ def test_crlf_anthropic_message_start_parsed():
     assert s.output_tokens == 6
 
 
+# ---------------------------------------------------------------------------
+# Issue 5 (round 6): multi-line `data:` events.
+# ---------------------------------------------------------------------------
+
+def test_multi_line_data_message_start_parsed():
+    """An Anthropic message_start event with folded `data:` must parse
+    correctly — the previous parser kept only the last `data:` line."""
+    p = AnthropicUsageParser()
+    body = (
+        b'event: message_start\n'
+        b'data: {\n'
+        b'data:   "message": {\n'
+        b'data:     "usage": {\n'
+        b'data:       "input_tokens": 33,\n'
+        b'data:       "output_tokens": 1,\n'
+        b'data:       "cache_read_input_tokens": 7,\n'
+        b'data:       "cache_creation_input_tokens": 3\n'
+        b'data:     }\n'
+        b'data:   }\n'
+        b'data: }\n'
+        b'\n'
+    )
+    p.feed(body)
+    s = p.snapshot()
+    assert s.input_tokens == 33
+    assert s.output_tokens == 1
+    assert s.cache_read_tokens == 7
+    assert s.cache_write_tokens == 3
+
+
 def test_crlf_anthropic_split_at_cr_lf_boundary():
     """Chunk1 ends with \\r right at an event boundary; chunk2 starts
     with \\n.  Without cross-chunk state, the parser would synthesize a
