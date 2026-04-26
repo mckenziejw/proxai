@@ -1,0 +1,37 @@
+# VCS
+.git/
+.gitignore
+
+# Build / cache
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Local env / secrets — never bake these into the image
+.env
+.env.*
+docker/secrets.env
+
+# Not needed in the runtime image
+docs/
+ops/
+tests/
+README.md
+CLAUDE.md
+
+# Containers / compose-only files; the image doesn't need them
+Dockerfile
+.dockerignore
+docker-compose.yml
+docker-compose.*.yml
