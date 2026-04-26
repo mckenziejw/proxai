@@ -62,7 +62,35 @@ Error responses follow the provider's own shape
 | 504    | Upstream timeout                                      |
 | 500    | Internal gateway error                                |
 
-## Quickstart (development)
+## Quickstart (Docker)
+
+Prerequisites: Docker Engine 24+ with the compose plugin.
+
+```bash
+# One-time setup
+cp .env.example .env                              # set POSTGRES_PASSWORD
+cp docker/secrets.env.example docker/secrets.env  # add upstream API keys
+
+# Build + start the stack (gateway + postgres)
+docker compose up -d --build
+
+# Tail logs
+docker compose logs -f gateway
+
+# Open the admin TUI to add deployments + issue tokens.
+# This runs `gateway-admin` against the live postgres without spinning up
+# a second gateway container; migrations are skipped for ad-hoc commands.
+docker compose run --rm gateway gateway-admin
+```
+
+The gateway is reachable on `127.0.0.1:8080` by default (loopback only).
+Change `GATEWAY_HOST_PORT` in `.env`, or edit the host binding in
+`docker-compose.yml`, if you need LAN access.
+
+Postgres data persists in the `pgdata` named volume.  `docker compose
+down -v` wipes it; `docker compose down` keeps it.
+
+## Quickstart (host development, no Docker)
 
 Prerequisites: Python ≥3.12, [`uv`](https://docs.astral.sh/uv/), Postgres 16.
 
