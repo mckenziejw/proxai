@@ -74,6 +74,62 @@ async def test_400_provider_mismatch(app, session, mock_upstream):
                    json={"model": "gpt-x"})
     assert r.status_code == 400
 
+# ---------------------------------------------------------------------------
+# Issue 1: non-object JSON bodies must produce 400, not 500.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_400_when_body_is_json_array(app, session):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    with TestClient(app) as c:
+        # `json=[]` sends a JSON array as the request body.
+        r = c.post("/v1/messages",
+                   headers={"authorization": f"Bearer {raw}"},
+                   json=[])
+    assert r.status_code == 400
+    assert "object" in r.json()["error"]["message"].lower()
+
+@pytest.mark.asyncio
+async def test_400_when_body_is_json_scalar(app, session):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    with TestClient(app) as c:
+        r = c.post(
+            "/v1/messages",
+            headers={"authorization": f"Bearer {raw}", "content-type": "application/json"},
+            content=b'42',  # bare number is valid JSON, but not a JSON object
+        )
+    assert r.status_code == 400
+
+# ---------------------------------------------------------------------------
+# Issue 2: `stream` must be a boolean.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_400_when_stream_is_string(app, session):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    with TestClient(app) as c:
+        # `"stream": "true"` is truthy but not a boolean.
+        r = c.post("/v1/messages",
+                   headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "claude-3", "stream": "true"})
+    assert r.status_code == 400
+    assert "boolean" in r.json()["error"]["message"].lower()
+
+@pytest.mark.asyncio
+async def test_400_when_stream_is_int(app, session):
+    raw, _ = await make_token(session)
+    await make_deployment(session, canonical="claude-3", provider="anthropic")
+    with TestClient(app) as c:
+        # bool(1) is True but `1 is True` is False — without the type check
+        # the handler and request_builder disagree on streaming.
+        r = c.post("/v1/messages",
+                   headers={"authorization": f"Bearer {raw}"},
+                   json={"model": "claude-3", "stream": 1})
+    assert r.status_code == 400
+
 @pytest.mark.asyncio
 async def test_upstream_5xx_passes_through(app, session, mock_upstream):
     raw, _ = await make_token(session)

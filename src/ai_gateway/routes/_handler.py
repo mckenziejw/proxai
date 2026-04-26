@@ -83,16 +83,32 @@ async def handle(
                         body = json.loads(raw_body or b"{}")
                     except json.JSONDecodeError:
                         raise ModelError("request body is not valid JSON")
+                    if not isinstance(body, dict):
+                        # OpenAI/Anthropic both require a JSON object at the top
+                        # level; arrays/scalars are well-formed JSON but not
+                        # valid requests.  Catch here so the rest of the
+                        # handler can assume `body` is a dict.
+                        raise ModelError("request body must be a JSON object")
+                    # `stream` must be a real boolean.  bool("false") is True,
+                    # bool(0) is False — accepting these silently produces
+                    # split-brain behavior between the handler (truthiness) and
+                    # the request builder (`is True` identity check), e.g.
+                    # OpenAI streaming without stream_options.include_usage.
+                    if "stream" in body and not isinstance(body["stream"], bool):
+                        raise ModelError("'stream' must be a boolean")
                     deployment = await resolve_model(token, body, route_provider=route_provider, session=s)
             except GatewayError as e:
                 if isinstance(e, (AllowlistError, ModelError)):
-                    # record event even though we didn't go upstream
+                    # record event even though we didn't go upstream.
+                    # `body` may be a non-dict here (the type check raises
+                    # ModelError mid-parse), so guard the .get() call.
+                    fb_model = body.get("model", "") if isinstance(body, dict) else ""
                     schedule_usage(UsageRowPayload(
                         token_id=token.id if token else None,
                         subject=token.subject if token else None,
                         session_id=session_id,
                         provider=route_provider,
-                        model_canonical=body.get("model", "") or "",
+                        model_canonical=fb_model or "",
                         upstream_url=None, status=e.status_code, stream=False,
                         usage=UsageSnapshot(),
                         latency_ms=int((time.monotonic() - started) * 1000),
@@ -286,12 +302,17 @@ async def handle(
             if slot_held:
                 await _limiter.release(token)
                 slot_held = False
+            # `body` is guaranteed to be a dict by the parse-and-type-check
+            # above, but defensive isinstance keeps the catch-all from
+            # turning into its own AttributeError if a future bug skips that
+            # validation.
+            fallback_model = body.get("model", "") if isinstance(body, dict) else ""
             schedule_usage(UsageRowPayload(
                 token_id=token.id if token else None,
                 subject=token.subject if token else None,
                 session_id=session_id,
                 provider=route_provider,
-                model_canonical=deployment.canonical if deployment else body.get("model", "") or "",
+                model_canonical=deployment.canonical if deployment else (fallback_model or ""),
                 upstream_url=deployment.base_url if deployment else None,
                 status=500, stream=False, usage=UsageSnapshot(),
                 latency_ms=int((time.monotonic() - started) * 1000),
