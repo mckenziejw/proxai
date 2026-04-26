@@ -144,8 +144,10 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 Key names must match the `key_ref` column on `model_deployments` rows.
 Keys live only in RAM (`app.state.upstream_keys`); they are never logged
-or persisted. `systemctl reload ai-gateway` re-reads this file without
-dropping connections.
+or persisted. **The secrets file is read once at process startup**, so
+key rotation requires `systemctl restart ai-gateway` (a few seconds of
+downtime; in-flight requests drain via the systemd `Type=simple`
+default plus uvicorn's graceful shutdown).
 
 ### Model deployments
 
@@ -317,7 +319,10 @@ Logs are JSON-structured to `/var/log/ai-gateway/`.
 ## Runbook
 
 - **Rotate an upstream key.** Edit `/etc/ai-gateway/secrets.env`,
-  `systemctl reload ai-gateway`.
+  `systemctl restart ai-gateway`.  The secrets file is read once at
+  startup; live reload is not implemented.  systemd brings the service
+  back in a few seconds and uvicorn's graceful-shutdown drains
+  in-flight requests before the process exits.
 - **Revoke a token.** `gateway-admin` → Tokens → `r`.
 - **Add a model.** `gateway-admin` → Models (`m`) → `a`.
 - **Retire a model.** `gateway-admin` → Models (`m`) → `t` (toggle active).
