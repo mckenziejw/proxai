@@ -1,3 +1,4 @@
+from urllib.parse import urlparse
 from textual.app import ComposeResult
 from textual.screen import Screen
 from textual.widgets import DataTable, Header, Footer, Input, Button, Label, Select
@@ -79,6 +80,14 @@ class AddModelModal(Screen):
         api_version = self.query_one("#ver", Input).value.strip() or None
         endpoint_style = str(self.query_one("#style", Select).value)
         provider = str(self.query_one("#provider", Select).value)
+        base_url = self.query_one("#url", Input).value.strip()
+        parsed = urlparse(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            self.notify(
+                "base_url must be an http(s) URL with a host",
+                severity="error",
+            )
+            return
         if endpoint_style == "azure_foundry" and not api_version:
             self.notify(
                 "api_version is required for azure_foundry deployments",
@@ -102,7 +111,7 @@ class AddModelModal(Screen):
                 canonical=self.query_one("#canonical", Input).value.strip(),
                 provider=provider,
                 endpoint_style=endpoint_style,
-                base_url=self.query_one("#url", Input).value.strip(),
+                base_url=base_url,
                 api_version=api_version,
                 key_ref=self.query_one("#key", Input).value.strip(),
                 active=True,

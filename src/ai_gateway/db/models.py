@@ -69,6 +69,13 @@ class ModelDeployment(Base):
             "(endpoint_style != 'anthropic_direct' OR provider = 'anthropic')",
             name="ck_model_deployments_provider_style_pair",
         ),
+        # base_url must at least start with http:// or https:// and contain
+        # something after the scheme.  Full URL validation (parseable host,
+        # etc.) lives in request_builder.validate_deployment().
+        CheckConstraint(
+            "base_url ~ '^https?://[^[:space:]]+$'",
+            name="ck_model_deployments_base_url_shape",
+        ),
     )
 
     canonical: Mapped[str] = mapped_column(String(100), primary_key=True)

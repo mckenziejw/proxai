@@ -2,7 +2,7 @@
 import json as _json
 from dataclasses import dataclass, field
 from copy import deepcopy
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from ai_gateway.db import ModelDeployment
 
 # Headers we forward upstream verbatim from the client.  Anything not on
@@ -103,6 +103,14 @@ def validate_deployment(
     # constraint blocks new rows like this, but guard at runtime too.
     if style == "azure_foundry" and not deployment.api_version:
         raise ValueError("azure_foundry deployment requires api_version")
+    # base_url must be an http(s) URL with a host.  The DB CHECK enforces
+    # the regex shape; this catches subtler cases (scheme-only, missing
+    # netloc) that the regex permits.
+    parsed = urlparse(deployment.base_url or "")
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            f"deployment.base_url is not a valid http(s) URL: {deployment.base_url!r}"
+        )
 
 
 def build_upstream_request(

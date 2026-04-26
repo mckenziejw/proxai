@@ -242,6 +242,46 @@ def test_azure_foundry_without_api_version_raises():
             incoming_headers={}, upstream_keys=KEYS,
         )
 
+
+# ---------------------------------------------------------------------------
+# Issue 2: base_url must be a parseable http(s) URL with a host.
+# ---------------------------------------------------------------------------
+
+import pytest
+
+@pytest.mark.parametrize("bad", [
+    "",                       # empty
+    "   ",                    # whitespace only
+    "not a url",              # no scheme
+    "ftp://x.com",            # wrong scheme
+    "http://",                # scheme but no host
+    "https:///path",          # empty host
+])
+def test_invalid_base_url_raises(bad):
+    dep = _dep(base_url=bad)
+    with pytest.raises(ValueError, match="base_url"):
+        build_upstream_request(
+            deployment=dep, body={"model": "m"},
+            path_tail="/v1/messages",
+            incoming_headers={}, upstream_keys=KEYS,
+        )
+
+
+@pytest.mark.parametrize("good", [
+    "http://localhost",
+    "https://api.openai.com/v1",
+    "https://foundry.example.com/openai/deployments/m",
+    "https://x.y.z:8443/path",
+])
+def test_valid_base_url_accepted(good):
+    dep = _dep(base_url=good)
+    # Should not raise
+    build_upstream_request(
+        deployment=dep, body={"model": "m"},
+        path_tail="/v1/messages",
+        incoming_headers={}, upstream_keys=KEYS,
+    )
+
 # ---------------------------------------------------------------------------
 # Issue 3: compressed SSE protection.  `Accept-Encoding` from the client
 # must be dropped, and the upstream request must always carry
